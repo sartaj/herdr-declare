@@ -833,6 +833,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "crossterm",
+ "hd-herdr",
  "ratatui",
  "serde",
  "serde_json",
@@ -847,6 +848,7 @@ dependencies = [
  "hd-manifest",
  "hd-plan",
  "hd-policy",
+ "hd-queue",
  "libc",
  "serde_json",
 ]

@@ -1,6 +1,6 @@
-//! The queue popup: a pure state machine (`App`) plus a ratatui view. `popup` runs it on the
-//! terminal; the `frame` example renders one frame to a test backend.
-use crate::{Filter, Item, QueueClient};
+//! The queue app: a pure state machine (`App`) plus a ratatui view. `tui` runs it as a full-pane app that reloads when
+//! the log changes; `popup` is the same app without a relay tick. The `frame` example renders frames to a test backend.
+use crate::{Filter, Item, QueueClient, StubQueue};
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
@@ -27,6 +27,8 @@ pub struct App {
     mode: Mode,
     pub status: String,
     pub done: bool,
+    /// Answers waiting to reach their agent (shown in the title).
+    pub awaiting: usize,
 }
 
 /// Effect of one key, for the caller (the loop only needs `done`).
@@ -34,7 +36,25 @@ pub type Effect = ();
 
 impl App {
     pub fn new(items: Vec<Item>) -> Self {
-        Self { items, cursor: 0, selected: HashSet::new(), mode: Mode::Normal, status: String::new(), done: false }
+        Self { items, cursor: 0, selected: HashSet::new(), mode: Mode::Normal, status: String::new(), done: false, awaiting: 0 }
+    }
+
+    /// Replace the items (the log changed), keeping the cursor on the same item and dropping stale selections.
+    /// High priority first, then oldest first.
+    pub fn reload(&mut self, mut items: Vec<Item>) {
+        items.sort_by_key(|i| !i.is_high()); // stable: age order inside each priority
+        let keep = self.current().map(|i| i.id.clone());
+        self.items = items;
+        self.selected.retain(|id| self.items.iter().any(|i| &i.id == id));
+        self.cursor = keep.and_then(|id| self.items.iter().position(|i| i.id == id)).unwrap_or(self.cursor);
+        if self.cursor >= self.items.len() {
+            self.cursor = self.items.len().saturating_sub(1);
+        }
+    }
+
+    /// True while the user is typing an answer (a reload must not disturb it, and does not).
+    pub fn typing(&self) -> bool {
+        matches!(self.mode, Mode::Input { .. })
     }
 
     pub fn open_help(&mut self) {
@@ -171,7 +191,8 @@ impl App {
         let rows = Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).split(area);
         let cols = Layout::horizontal([Constraint::Percentage(42), Constraint::Percentage(58)]).split(rows[0]);
 
-        let title = format!(" queue ({} open, {} selected) ", self.items.len(), self.selected.len());
+        let wait = if self.awaiting > 0 { format!(", {} to relay", self.awaiting) } else { String::new() };
+        let title = format!(" queue ({} open, {} selected{wait}) ", self.items.len(), self.selected.len());
         let list_items: Vec<ListItem> = self
             .items
             .iter()
@@ -179,6 +200,7 @@ impl App {
                 let mark = if self.selected.contains(&i.id) { "[x]" } else { "[ ]" };
                 ListItem::new(Line::from(vec![
                     Span::raw(format!("{mark} ")),
+                    Span::styled(if i.is_high() { "! " } else { "  " }, Style::default().add_modifier(Modifier::BOLD)),
                     Span::styled(format!("{:<8} ", i.kind), Style::default().add_modifier(Modifier::DIM)),
                     Span::raw(format!("{}: {}", i.agent, i.title)),
                 ]))
@@ -202,7 +224,14 @@ impl App {
             Some(i) => {
                 let mut v = vec![
                     Line::styled(i.title.clone(), Style::default().add_modifier(Modifier::BOLD)),
-                    Line::from(format!("{} / {} / {}", i.kind, i.agent, i.ts)),
+                    Line::from(format!(
+                        "{} / {} / {} / {}{}",
+                        i.id,
+                        i.kind,
+                        i.agent,
+                        i.ts,
+                        if i.is_high() { " / high" } else { "" }
+                    )),
                     Line::from(""),
                     Line::from(i.body.clone()),
                 ];
@@ -254,14 +283,42 @@ impl App {
 }
 
 /// Run the popup on the terminal until `q`/esc. Needs a TTY.
-pub fn popup(q: &dyn QueueClient) -> Result<()> {
-    let mut app = App::new(q.list(&Filter::default())?);
+pub fn popup(q: &StubQueue) -> Result<()> {
+    tui(q, &mut || None)
+}
+
+/// Run the app on the terminal until `q`/esc: reloads when the log file changes and calls `tick` about every two
+/// seconds (the caller relays answers there; a returned line goes to the status bar). Needs a TTY.
+pub fn tui(q: &StubQueue, tick: &mut dyn FnMut() -> Option<String>) -> Result<()> {
+    let mut app = App::new(Vec::new());
+    app.reload(q.list(&Filter::default())?);
+    app.awaiting = q.unrelayed().len();
     let mut term = ratatui::init();
     let res = (|| -> Result<()> {
+        let mut seen = q.stamp();
+        let mut last_tick = std::time::Instant::now();
         while !app.done {
             term.draw(|f| app.render(f))?;
-            if let Event::Key(k) = event::read()? {
-                app.handle_key(k, q)?;
+            if event::poll(std::time::Duration::from_millis(400))? {
+                if let Event::Key(k) = event::read()? {
+                    if let Err(e) = app.handle_key(k, q) {
+                        app.status = e.to_string();
+                    }
+                    app.awaiting = q.unrelayed().len();
+                    seen = q.stamp();
+                }
+            }
+            if last_tick.elapsed() >= std::time::Duration::from_secs(2) {
+                last_tick = std::time::Instant::now();
+                if let Some(msg) = tick() {
+                    app.status = msg;
+                }
+            }
+            let now = q.stamp();
+            if now != seen {
+                seen = now;
+                app.reload(q.list(&Filter::default())?);
+                app.awaiting = q.unrelayed().len();
             }
         }
         Ok(())

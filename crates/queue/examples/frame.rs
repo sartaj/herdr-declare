@@ -1,5 +1,5 @@
 //! Render queue frames to a test backend and print them (dev check, no TTY needed).
-//! `cargo run -p hd-queue --example frame` uses ORCH_LOG's queue-stub.jsonl.
+//! `cargo run -p hd-queue --example frame` uses HERDR_DECLARE_QUEUE, else ORCH_LOG's queue-stub.jsonl.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hd_queue::{App, Filter, QueueClient, StubQueue};
 use ratatui::{backend::TestBackend, Terminal};
@@ -14,8 +14,9 @@ fn dump(t: &Terminal<TestBackend>, label: &str) {
 }
 
 fn main() -> anyhow::Result<()> {
-    let q = StubQueue::new();
-    let mut app = App::new(q.list(&Filter::default())?);
+    let q = std::env::var("HERDR_DECLARE_QUEUE").map(StubQueue::at).unwrap_or_default();
+    let mut app = App::new(Vec::new());
+    app.reload(q.list(&Filter::default())?);
     let mut t = Terminal::new(TestBackend::new(100, 20))?;
     let k = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
     t.draw(|f| app.render(f))?;

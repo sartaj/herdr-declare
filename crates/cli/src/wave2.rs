@@ -3,7 +3,6 @@
 use hd_extras as ex;
 use hd_herdr::{Client, PluginPaneOpen};
 use hd_manifest as hm;
-use hd_queue::{Filter, QueueClient, StubQueue};
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -117,35 +116,6 @@ pub fn export(plugins: bool) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => fail(format!("export: herdr is not answering: {e}")),
-    }
-}
-
-pub fn queue(popup: bool, seed: bool) -> ExitCode {
-    let q = StubQueue::new();
-    if seed {
-        for i in hd_queue::sample_items() {
-            match q.push(&i) {
-                Ok(id) => println!("pushed {id}: {}", i.title),
-                Err(e) => return fail(format!("queue: {e}")),
-            }
-        }
-        return ExitCode::SUCCESS;
-    }
-    if popup {
-        return match hd_queue::popup(&q) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => fail(format!("queue: {e}")),
-        };
-    }
-    match q.list(&Filter::default()) {
-        Ok(items) => {
-            println!("{} open ({})", items.len(), q.path().display());
-            for i in items {
-                println!("{}  {:<8} {}: {}", i.id, i.kind, i.agent, i.title);
-            }
-            ExitCode::SUCCESS
-        }
-        Err(e) => fail(format!("queue: {e}")),
     }
 }
 
