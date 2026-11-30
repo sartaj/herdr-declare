@@ -57,6 +57,43 @@ impl Tart {
     }
 }
 
+/// The run flags a VM was started with, as read from its `tart run` process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunFlags {
+    /// `none`, `vnc` or `vnc-hypervisor`.
+    pub display: String,
+    /// `nat`, `softnet` or `bridged:<interface>`.
+    pub network: String,
+    /// The share names of the `--dir` flags.
+    pub dirs: std::collections::BTreeSet<String>,
+}
+
+/// Parse one `ps` args line. None unless it is `tart run ... <vm>`.
+pub fn parse_run_args(line: &str, vm: &str) -> Option<RunFlags> {
+    let t: Vec<&str> = line.split_whitespace().collect();
+    let at = t.windows(2).position(|w| w[0].rsplit('/').next() == Some("tart") && w[1] == "run")?;
+    if *t.last()? != vm || t.len() < at + 3 {
+        return None;
+    }
+    let flags = &t[at + 2..t.len() - 1];
+    let mut f = RunFlags { display: "none".into(), network: "nat".into(), dirs: Default::default() };
+    for a in flags {
+        match *a {
+            "--vnc" => f.display = "vnc".into(),
+            "--vnc-experimental" => f.display = "vnc-hypervisor".into(),
+            "--net-softnet" => f.network = "softnet".into(),
+            _ => {
+                if let Some(i) = a.strip_prefix("--net-bridged=") {
+                    f.network = format!("bridged:{i}");
+                } else if let Some(d) = a.strip_prefix("--dir=") {
+                    f.dirs.insert(d.split(':').next().unwrap_or("").to_string());
+                }
+            }
+        }
+    }
+    Some(f)
+}
+
 fn tail(s: &str) -> String {
     let red = crate::vnc_info::redact(s);
     let t = red.trim();
@@ -126,6 +163,10 @@ impl Driver for Tart {
         let mut args: Vec<String> = vec!["run".into(), "--no-graphics".into(), "--no-audio".into()];
         if o.vnc {
             args.push("--vnc".into());
+        }
+        if !o.vnc_hypervisor {
+            // no hypervisor display any more: the saved address would point at nothing
+            let _ = std::fs::remove_file(self.vnc_file(vm));
         }
         if o.vnc_hypervisor {
             args.push("--vnc-experimental".into());
@@ -259,6 +300,13 @@ impl Tart {
     /// `<state dir>/machines/<vm>/`.
     pub fn vm_dir(&self, vm: &str) -> PathBuf {
         self.state_dir.join("machines").join(vm)
+    }
+
+    /// The flags the running VM was started with, or None when no `tart run` process for it can be found.
+    pub fn running_flags(&self, vm: &str) -> Option<RunFlags> {
+        let argv: Vec<String> = ["ps", "-axo", "args="].map(String::from).to_vec();
+        let o = proc::run(&Spec { argv: &argv, stdin: None, env: &[], timeout: Duration::from_secs(10) }).ok()?;
+        o.out_str().lines().find_map(|l| parse_run_args(l, vm))
     }
 
     /// Where the hypervisor VNC address and password are kept (0600).

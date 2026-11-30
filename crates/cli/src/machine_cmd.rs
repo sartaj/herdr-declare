@@ -357,13 +357,73 @@ fn run_pending_ui(c: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
+/// How the running VM differs from the declared display, network and dirs (empty: nothing to restart for). The
+/// running `tart run` process is the truth; without one (started some other way) the state record stands in.
+fn run_drift(c: &Ctx) -> Result<Vec<String>, String> {
+    let m = &c.decl;
+    let rec = with_state(c, |st| st.section("machines").get(&m.name).cloned())?;
+    let rs = |k: &str| rec.as_ref().and_then(|r| r.get(k)).and_then(Value::as_str).map(String::from);
+    let (display, network, names) = match c.drv.running_flags(&m.name) {
+        Some(f) => (Some(f.display), Some(f.network), Some(f.dirs.into_iter().collect::<Vec<_>>())),
+        None => (
+            rs("display"),
+            Some(rs("network").unwrap_or_else(|| "nat".into())),
+            rec.as_ref().and_then(|r| r.get("dirs")).and_then(Value::as_object).map(|o| o.keys().cloned().collect()),
+        ),
+    };
+    let mut d = Vec::new();
+    if let Some(x) = display.filter(|x| *x != m.display) {
+        d.push(format!("display {x} -> {}", m.display));
+    }
+    if let Some(x) = network.filter(|x| *x != m.network) {
+        d.push(format!("network {x} -> {}", m.network));
+    }
+    let want: Vec<String> = m.dirs.keys().cloned().collect();
+    let mut have = names;
+    if let Some(h) = have.as_mut() {
+        h.sort();
+    }
+    let mut want_sorted = want.clone();
+    want_sorted.sort();
+    let paths_moved = rec
+        .as_ref()
+        .and_then(|r| r.get("dirs"))
+        .and_then(Value::as_object)
+        .is_some_and(|o| o.iter().any(|(k, v)| m.dirs.get(k).is_some_and(|w| v.as_str() != Some(w.as_str()))));
+    if have.is_some_and(|h| h != want_sorted) || paths_moved {
+        d.push("dirs changed".to_string());
+    }
+    Ok(d)
+}
+
 fn up(c: &Ctx) -> Result<(), String> {
-    let exists = c.drv.list().map_err(|e| e.to_string())?.iter().any(|v| v.name == c.decl.name);
+    let list = c.drv.list().map_err(|e| e.to_string())?;
+    let exists = list.iter().any(|v| v.name == c.decl.name);
     if !exists {
         println!("creating {} from {}", c.decl.name, c.decl.image);
         create(c)?;
     }
+    let mut restarted = false;
+    if list.iter().any(|v| v.name == c.decl.name && v.running) {
+        let drift = run_drift(c)?;
+        if !drift.is_empty() {
+            println!("{}: run flags changed ({}), restarting", c.decl.name, drift.join(", "));
+            c.drv.stop(&c.decl.name).map_err(|e| format!("stop: {e}"))?;
+            restarted = true;
+        }
+    }
     boot(c)?;
+    if restarted {
+        let m = &c.decl;
+        with_state(c, |st| {
+            if let Some(o) = st.section_mut("machines").get_mut(&m.name).and_then(Value::as_object_mut) {
+                let dirs: serde_json::Map<String, Value> = m.dirs.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+                o.insert("display".into(), json!(m.display));
+                o.insert("network".into(), json!(m.network));
+                o.insert("dirs".into(), json!(dirs));
+            }
+        })?;
+    }
     provision_and_secrets(c)?;
     run_pending_ui(c)?;
     println!("{}: up", c.decl.name);
