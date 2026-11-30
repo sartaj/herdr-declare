@@ -108,6 +108,8 @@ pub struct VmProvision {
     pub herdr: bool,
     /// Homebrew casks (`brew install --cask`).
     pub casks: Vec<String>,
+    /// Install Homebrew first (a bare install has none), before the brew, cask and npm steps.
+    pub homebrew: bool,
 }
 
 /// One `guest.tcc` entry: privacy grants for a client (bundle id or absolute path).
@@ -395,6 +397,7 @@ impl Manifest {
                         run: strs(p.and_then(|p| p.get("run"))),
                         herdr: p.and_then(|p| p.get("herdr")).and_then(|b| b.as_bool()).unwrap_or(false),
                         casks: strs(p.and_then(|p| p.get("casks"))),
+                        homebrew: p.and_then(|p| p.get("homebrew")).and_then(|b| b.as_bool()).unwrap_or(false),
                     },
                     secrets: s.get("secrets").filter(|x| x.is_map()).map(|x| VmSecrets {
                         provider: opt_str(x.get("provider")).unwrap_or_else(|| "gopass".into()),

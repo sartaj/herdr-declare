@@ -468,6 +468,7 @@ impl<'a> Declare<'a> {
             run: m.provision.run.clone(),
             herdr: m.provision.herdr,
             casks: m.provision.casks.clone(),
+            homebrew: m.provision.homebrew,
             secrets: m.secrets.is_some(),
             moshi: m.moshi.is_some(),
         }

@@ -151,6 +151,8 @@ struct Provision {
     herdr: Option<bool>,
     /// Homebrew casks, `brew install --cask` (for example `google-chrome`).
     casks: Option<Vec<String>>,
+    /// Install Homebrew (non-interactive; needs passwordless sudo) before the other steps, for a VM from a bare install.
+    homebrew: Option<bool>,
 }
 
 #[derive(JsonSchema, Deserialize)]

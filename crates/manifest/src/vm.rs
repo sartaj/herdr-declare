@@ -13,7 +13,7 @@ type Map_ = IndexMap<Key, Node>;
 pub const VM_DRIVERS: [&str; 1] = ["tart"];
 pub const VM_KEYS: [&str; 15] =
     ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi", "guest", "ui", "ssh_user"];
-const PROVISION_KEYS: [&str; 5] = ["brew", "npm", "run", "herdr", "casks"];
+const PROVISION_KEYS: [&str; 6] = ["brew", "npm", "run", "herdr", "casks", "homebrew"];
 const GUEST_KEYS: [&str; 10] =
     ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot", "tcc", "browser", "auto_login"];
 const BROWSER_KEYS: [&str; 4] = ["app", "profile", "cdp_port", "logins"];
@@ -389,6 +389,9 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
                             e.push(format!("{wh}: provision cask {} must be a cask name like google-chrome", c.repr()));
                         }
                     }
+                }
+                if pm.get(&Key::s("homebrew")).is_some_and(|h| h.as_bool().is_none()) {
+                    e.push(format!("{wh}: provision homebrew must be true or false"));
                 }
                 if let Some(h) = pm.get(&Key::s("herdr")) {
                     if h.as_bool().is_none() {

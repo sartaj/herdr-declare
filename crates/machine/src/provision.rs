@@ -15,6 +15,8 @@ pub struct ProvisionSpec {
     pub herdr: bool,
     /// Homebrew casks, installed after the formulae.
     pub casks: Vec<String>,
+    /// Install Homebrew first.
+    pub homebrew: bool,
     /// The machine has secrets: gopass and age go in too.
     pub secrets: bool,
     /// The machine has a `moshi:` block: mosh and moshi-hook go in (tap first).
@@ -31,6 +33,9 @@ pub struct Step {
 /// Steps in order. brew first (also what herdr needs), then npm, herdr, then the manifest's commands.
 pub fn steps(s: &ProvisionSpec) -> Vec<Step> {
     let mut v = Vec::new();
+    if s.homebrew {
+        v.push(Step { id: "homebrew".into(), label: "install Homebrew".into() });
+    }
     let mut brew: Vec<String> = s.brew.clone();
     if s.secrets {
         for p in ["gopass", "age"] {
@@ -80,6 +85,14 @@ fn zsh(script: &str, args: &[&str]) -> Vec<String> {
 
 /// `$1` is a formula, or `user/tap/formula`: the tap goes in first, and when this brew refuses an untrusted tap
 /// only that formula is trusted (the way the host did it) and the install is retried.
+const HOMEBREW_SCRIPT: &str = r#"set -e
+if [ ! -x /opt/homebrew/bin/brew ]; then
+  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+fi
+grep -qF 'brew shellenv' "$HOME/.zprofile" 2>/dev/null || printf '%s\n' 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> "$HOME/.zprofile"
+/opt/homebrew/bin/brew --version
+"#;
+
 const BREW_SCRIPT: &str = r#"case "$1" in
   */*/*)
     brew list --formula "${1##*/}" >/dev/null 2>&1 && exit 0
@@ -115,7 +128,9 @@ herdr-declare --version
 "#;
 
 pub fn run_step(d: &dyn Driver, vm: &str, step: &Step, s: &ProvisionSpec) -> Result<()> {
-    let argv = if let Some(p) = step.id.strip_prefix("brew:") {
+    let argv = if step.id == "homebrew" {
+        zsh(HOMEBREW_SCRIPT, &[])
+    } else if let Some(p) = step.id.strip_prefix("brew:") {
         zsh(BREW_SCRIPT, &[p])
     } else if let Some(p) = step.id.strip_prefix("cask:") {
         zsh(CASK_SCRIPT, &[p])
