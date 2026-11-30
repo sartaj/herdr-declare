@@ -33,6 +33,7 @@ pub struct GuestSpec {
     pub screensharing_off: bool,
     pub claude_preseed: bool,
     pub herdr_at_boot: bool,
+    pub auto_login: bool,
     /// (client, services, AppleEvents target)
     pub tcc: Vec<(String, Vec<String>, Option<String>)>,
     pub browser: Option<BrowserSpec>,
@@ -56,6 +57,7 @@ pub enum Stage {
     Screensharing,
     ClaudePreseed,
     HerdrAtBoot,
+    AutoLogin,
     Tcc,
     Browser,
     BrowserLogin,
@@ -70,6 +72,7 @@ impl Stage {
             Stage::Screensharing => "screensharing",
             Stage::ClaudePreseed => "claude_preseed",
             Stage::HerdrAtBoot => "herdr_at_boot",
+            Stage::AutoLogin => "auto_login",
             Stage::Tcc => "tcc",
             Stage::Browser => "browser",
             Stage::BrowserLogin => "browser_login",
@@ -97,6 +100,9 @@ impl GuestSpec {
         }
         if self.herdr_at_boot {
             v.push((Stage::HerdrAtBoot, json!(true), "herdr at boot (LaunchAgent, tmux session herdr)".into()));
+        }
+        if self.auto_login {
+            v.push((Stage::AutoLogin, json!(true), "auto-login (kcpassword from the gopass admin password, no rotation)".into()));
         }
         if !self.tcc.is_empty() {
             let n: usize = self.tcc.iter().map(|t| t.1.len()).sum();
@@ -138,6 +144,7 @@ pub fn run_stage(d: &dyn Driver, vm: &str, spec: &GuestSpec, stage: Stage) -> Re
         Stage::Screensharing => run_script(d, vm, SCREENSHARING, &[], None, "screensharing"),
         Stage::ClaudePreseed => claude_preseed(d, vm, spec),
         Stage::HerdrAtBoot => run_script(d, vm, HERDR_AT_BOOT, &[], None, "herdr at boot"),
+        Stage::AutoLogin => auto_login(d, vm, spec),
         Stage::Tcc => tcc(d, vm, spec),
         Stage::Browser => browser(d, vm, spec),
         Stage::BrowserLogin => browser_login(d, vm, spec),
@@ -541,6 +548,29 @@ sudo -n chmod 600 /etc/kcpassword
 sudo -n defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser "$u"
 echo "password rotated and verified; /etc/kcpassword rewritten, auto-login stays on for $u"
 "#;
+
+/// Guest: stdin is the kcpassword bytes as hex; arg 1 is the account. Needs the password to be the account's
+/// real one (it is only written down here, not changed).
+const AUTO_LOGIN: &str = r#"set -e
+umask 077
+IFS= read -r kc
+[ -n "$kc" ] || { echo "no kcpassword on stdin" >&2; exit 4; }
+printf '%s' "$kc" | xxd -r -p | sudo -n tee /etc/kcpassword >/dev/null
+sudo -n chown root:wheel /etc/kcpassword
+sudo -n chmod 600 /etc/kcpassword
+sudo -n defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser "$1"
+echo "auto-login on for $1"
+"#;
+
+fn auto_login(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
+    let prefix = spec.prefix.as_deref().ok_or_else(|| Error::msg("auto_login needs a secrets block"))?;
+    let path = format!("{prefix}/admin-password");
+    let pw = crate::secrets::get_secret(&path)?.ok_or_else(|| Error::msg(format!("auto_login: {path} is not in gopass")))?;
+    let mut input = format!("{}\n", hex(&kcpassword(&pw))).into_bytes();
+    let o = guest_sh(d, vm, AUTO_LOGIN, &[ADMIN], Some(&input));
+    input.fill(0);
+    Ok(guest_check(o?, "guest auto-login")?.out_str().lines().map(String::from).collect())
+}
 
 fn admin_password(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
     let prefix = spec.prefix.as_deref().ok_or_else(|| Error::msg("admin_password: rotate needs a secrets block"))?;

@@ -176,6 +176,9 @@ pub struct Sequence {
     pub run: RunMode,
     /// Guest shell command: exit 0 means the work is already done, skip the sequence.
     pub check: Option<String>,
+    /// Runs on `machine up` right after boot, before the guest answers `exec` (a fresh install with no guest agent
+    /// or ssh yet). Its `check` is skipped while exec is not up, and `open` steps cannot be used.
+    pub before_exec: bool,
     pub steps: Vec<Step>,
 }
 

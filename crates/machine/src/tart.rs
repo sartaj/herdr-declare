@@ -15,13 +15,48 @@ pub struct Tart {
     bin: String,
     /// Run logs and pid files: `<state dir>/machines/<vm>/`.
     state_dir: PathBuf,
+    /// Account for the ssh fallback of `exec` (see `with_ssh_user`).
+    ssh_user: Option<String>,
+    /// Per VM: does `tart exec` answer (the guest agent is installed)? Probed once per process.
+    agent: std::sync::Mutex<std::collections::HashMap<String, bool>>,
 }
 
 impl Tart {
     /// `state_dir` is the declared dir (`.herdr-declared`); `HERDR_DECLARE_TART` overrides the binary.
     pub fn new(state_dir: &Path) -> Self {
         let bin = std::env::var("HERDR_DECLARE_TART").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "tart".into());
-        Tart { bin, state_dir: state_dir.to_path_buf() }
+        Tart { bin, state_dir: state_dir.to_path_buf(), ssh_user: None, agent: Default::default() }
+    }
+
+    /// While `tart exec` has no guest agent to talk to (a fresh install), run guest commands over ssh as `user`
+    /// with the Mac's own key. Once the agent answers, `tart exec` is used as before.
+    pub fn with_ssh_user(mut self, user: Option<String>) -> Self {
+        self.ssh_user = user;
+        self
+    }
+
+    fn agent_up(&self, vm: &str) -> bool {
+        if let Some(b) = self.agent.lock().ok().and_then(|m| m.get(vm).copied()) {
+            return b;
+        }
+        let full = self.exec_argv(vm, &["/usr/bin/true".to_string()], false);
+        let up = proc::run(&Spec { argv: &full, stdin: None, env: &[], timeout: Duration::from_secs(20) }).is_ok_and(|o| o.ok());
+        // only "up" is remembered: a VM without an agent is probed again, since the agent may be installed meanwhile
+        if up && let Ok(mut m) = self.agent.lock() {
+            m.insert(vm.to_string(), true);
+        }
+        up
+    }
+
+    fn ssh_argv(&self, vm: &str, user: &str, argv: &[String]) -> Result<Vec<String>> {
+        let ip = self.ip(vm)?;
+        let quoted: Vec<String> = argv.iter().map(|a| format!("'{}'", a.replace('\'', "'\\''"))).collect();
+        let mut a: Vec<String> = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10"]
+            .map(String::from)
+            .to_vec();
+        a.push(format!("{user}@{ip}"));
+        a.push(quoted.join(" "));
+        Ok(a)
     }
 
     fn argv(&self, args: &[&str]) -> Vec<String> {
@@ -202,17 +237,33 @@ impl Driver for Tart {
     }
 
     fn ip(&self, vm: &str) -> Result<String> {
-        let o = self.tart_ok(&["ip", vm, "--wait", "60"], Duration::from_secs(90))?;
+        // dhcp finds NAT guests; a bridged guest is only in the Mac's ARP table
+        let o = self.tart(&["ip", vm, "--wait", "20"], Duration::from_secs(40))?;
+        if o.ok() && !o.out_str().trim().is_empty() {
+            return Ok(o.out_str().trim().to_string());
+        }
+        let o = self.tart_ok(&["ip", vm, "--wait", "40", "--resolver", "arp"], Duration::from_secs(70))?;
         Ok(o.out_str().trim().to_string())
     }
 
     fn exec(&self, vm: &str, argv: &[String], stdin: Option<&[u8]>, timeout: Duration) -> Result<Out> {
+        if let Some(u) = &self.ssh_user
+            && !self.agent_up(vm)
+        {
+            let full = self.ssh_argv(vm, u, argv)?;
+            return proc::run(&Spec { argv: &full, stdin, env: &[], timeout });
+        }
         let full = self.exec_argv(vm, argv, stdin.is_some());
         proc::run(&Spec { argv: &full, stdin, env: &[], timeout })
     }
 
     fn exec_inherit(&self, vm: &str, argv: &[String]) -> Result<i32> {
         use std::io::IsTerminal;
+        if let Some(u) = &self.ssh_user
+            && !self.agent_up(vm)
+        {
+            return proc::run_inherit(&self.ssh_argv(vm, u, argv)?);
+        }
         let full = self.exec_argv(vm, argv, !std::io::stdin().is_terminal());
         proc::run_inherit(&full)
     }

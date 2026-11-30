@@ -107,7 +107,8 @@ fn ctx(name: &str) -> Result<Ctx, String> {
     let decl = load_decls()?.into_iter().find(|m| m.name == name).ok_or_else(|| format!("no machine {name} declared in the manifest"))?;
     let state_path = state_path();
     let dir = state_path.parent().map(Path::to_path_buf).unwrap_or_default();
-    Ok(Ctx { drv: hmc::Tart::new(&dir), decl, state_path })
+    let drv = hmc::Tart::new(&dir).with_ssh_user(decl.ssh_user.clone());
+    Ok(Ctx { drv, decl, state_path })
 }
 
 fn secrets_spec(m: &hm::VmDecl) -> Option<hmc::secrets::SecretsSpec> {
@@ -141,6 +142,7 @@ fn guest_spec(m: &hm::VmDecl) -> Option<hmc::guest::GuestSpec> {
         screensharing_off: g.screensharing_off,
         claude_preseed: g.claude_preseed,
         herdr_at_boot: g.herdr_at_boot,
+        auto_login: g.auto_login,
         browser: g.browser.as_ref().map(|b| hmc::guest::BrowserSpec { app: b.app.clone(), profile: b.profile.clone(), cdp_port: b.cdp_port, logins: b.logins.clone() }),
         tcc: g.tcc.iter().map(|t| (t.client.clone(), t.services.clone(), t.target.clone())).collect(),
         dirs: m.dirs.keys().cloned().collect(),
@@ -202,7 +204,8 @@ fn with_state<T>(c: &Ctx, f: impl FnOnce(&mut hp::State) -> T) -> Result<T, Stri
     Ok(r)
 }
 
-fn boot(c: &Ctx) -> Result<(), String> {
+/// Boot detached and, when `wait`, until the guest answers `exec`. A VM already running is left alone.
+fn boot(c: &Ctx, wait: bool) -> Result<(), String> {
     let list = c.drv.list().map_err(|e| e.to_string())?;
     if list.iter().any(|v| v.name == c.decl.name && v.running) {
         return Ok(());
@@ -216,7 +219,28 @@ fn boot(c: &Ctx) -> Result<(), String> {
         std::fs::create_dir_all(p).map_err(|e| format!("cannot create shared dir {}: {e}", p.display()))?;
     }
     c.drv.run_detached(&c.decl.name, &hmc::RunOpts { dirs, vnc: c.decl.display == "vnc", vnc_hypervisor: c.decl.display == "vnc-hypervisor", network: c.decl.network.clone() }).map_err(|e| e.to_string())?;
+    if wait { wait_exec(c) } else { Ok(()) }
+}
+
+fn wait_exec(c: &Ctx) -> Result<(), String> {
     c.drv.wait_ready(&c.decl.name, Duration::from_secs(300)).map_err(|e| e.to_string())
+}
+
+/// The `before_exec` sequences that are due (they run with no guest exec, so `check` is not consulted: a
+/// recorded `once` is the only memory they have).
+fn bootstrap_due(c: &Ctx) -> Result<Vec<&hmc::ui::Sequence>, String> {
+    let mut v = Vec::new();
+    for s in c.decl.ui.iter().filter(|s| s.before_exec) {
+        let due = match s.run {
+            hmc::ui::RunMode::Always => true,
+            hmc::ui::RunMode::Once => !ui_done(c, &s.name)?,
+            hmc::ui::RunMode::Manual => false,
+        };
+        if due {
+            v.push(s);
+        }
+    }
+    Ok(v)
 }
 
 fn create(c: &Ctx) -> Result<(), String> {
@@ -333,7 +357,7 @@ fn run_ui_seq(c: &Ctx, seq: &hmc::ui::Sequence, force: bool) -> Result<(), Strin
             }
         })
     };
-    if !force && seq.check.is_some() && hmc::ui::check_passes(&env, seq).map_err(|e| format!("ui {}: check: {e}", seq.name))? {
+    if !force && !seq.before_exec && seq.check.is_some() && hmc::ui::check_passes(&env, seq).map_err(|e| format!("ui {}: check: {e}", seq.name))? {
         println!("ui {}/{}: check passes, nothing to do", c.decl.name, seq.name);
         return record("check");
     }
@@ -344,7 +368,7 @@ fn run_ui_seq(c: &Ctx, seq: &hmc::ui::Sequence, force: bool) -> Result<(), Strin
 
 /// The `run: once` sequences not yet recorded and the `run: always` ones, after the guest stages.
 fn run_pending_ui(c: &Ctx) -> Result<(), String> {
-    for seq in &c.decl.ui {
+    for seq in c.decl.ui.iter().filter(|s| !s.before_exec) {
         let due = match seq.run {
             hmc::ui::RunMode::Always => true,
             hmc::ui::RunMode::Once => !ui_done(c, &seq.name)?,
@@ -412,7 +436,14 @@ fn up(c: &Ctx) -> Result<(), String> {
             restarted = true;
         }
     }
-    boot(c)?;
+    let bootstrap = bootstrap_due(c)?;
+    boot(c, bootstrap.is_empty())?;
+    if !bootstrap.is_empty() {
+        for seq in &bootstrap {
+            run_ui_seq(c, seq, false)?;
+        }
+        wait_exec(c)?;
+    }
     if restarted {
         let m = &c.decl;
         with_state(c, |st| {
