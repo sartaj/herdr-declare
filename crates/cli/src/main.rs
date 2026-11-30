@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 mod declare_cmd;
+mod mcp;
 mod plugin_cmd;
 mod policy_cmd;
 mod root;
@@ -45,6 +46,8 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+    /// MCP server over stdio so a parent Claude Code session can control declared machines
+    Mcp,
     /// Run the keepalive supervisor once
     Supervisor {
         #[arg(long)]
@@ -301,6 +304,7 @@ fn main() -> ExitCode {
             }
         },
         Cmd::Runner { status } => runner_cmd::runner(status),
+        Cmd::Mcp => mcp::run(),
         Cmd::Talk { .. } | Cmd::AskHere => not_implemented(),
     }
 }
