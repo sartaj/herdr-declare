@@ -102,6 +102,18 @@ struct Provision {
 #[derive(JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
+struct TccDecl {
+    /// Bundle id (`com.apple.Terminal`) or absolute path (`/opt/homebrew/bin/tart-guest-agent`).
+    client: String,
+    /// `ScreenCapture`, `Accessibility`, `AppleEvents`, `ListenEvent`, `PostEvent`, `SystemPolicyAllFiles`, `Camera`, `Microphone`.
+    services: Vec<String>,
+    /// AppleEvents only: the app the client may script, default `com.apple.systemevents`.
+    target: Option<String>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 struct GuestDecl {
     /// `scutil --set` LocalHostName, HostName and ComputerName.
     hostname: Option<String>,
@@ -117,6 +129,8 @@ struct GuestDecl {
     claude_preseed: Option<bool>,
     /// A LaunchAgent that starts `tmux new-session -d -s herdr herdr` at login when it is not running.
     herdr_at_boot: Option<bool>,
+    /// Privacy (TCC) grants written straight into the guest's TCC.db with sqlite3. Needs SIP off in the guest; skipped with a warning when it is on.
+    tcc: Option<Vec<TccDecl>>,
 }
 
 #[derive(JsonSchema, Deserialize)]

@@ -98,6 +98,15 @@ pub struct VmProvision {
     pub casks: Vec<String>,
 }
 
+/// One `guest.tcc` entry: privacy grants for a client (bundle id or absolute path).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct VmTcc {
+    pub client: String,
+    pub services: Vec<String>,
+    /// AppleEvents only: the app the client may script, `com.apple.systemevents` by default.
+    pub target: Option<String>,
+}
+
 /// The `guest:` block: settings applied inside the VM after provision, each an idempotent stage.
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct VmGuest {
@@ -112,6 +121,7 @@ pub struct VmGuest {
     pub screensharing_off: bool,
     pub claude_preseed: bool,
     pub herdr_at_boot: bool,
+    pub tcc: Vec<VmTcc>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -374,9 +384,14 @@ impl Manifest {
                         admin_password_rotate: opt_str(x.get("admin_password")).as_deref() == Some("rotate"),
                         ssh_key_only: opt_str(x.get("ssh")).as_deref() == Some("key_only"),
                         ssh_pubkey: opt_str(x.get("ssh_pubkey")),
-                        screensharing_off: opt_str(x.get("screensharing")).as_deref() == Some("off"),
+                        screensharing_off: opt_str(x.get("screensharing")).as_deref() == Some("off") || x.get("screensharing").and_then(|b| b.as_bool()) == Some(false),
                         claude_preseed: x.get("claude_preseed").and_then(|b| b.as_bool()).unwrap_or(false),
                         herdr_at_boot: x.get("herdr_at_boot").and_then(|b| b.as_bool()).unwrap_or(false),
+                        tcc: x.get("tcc").and_then(|t| t.as_seq()).map(|t| t.iter().map(|e| VmTcc {
+                            client: opt_str(e.get("client")).unwrap_or_default(),
+                            services: strs(e.get("services")),
+                            target: opt_str(e.get("target")),
+                        }).collect()).unwrap_or_default(),
                     }),
                     android_host_emulator: s.get("android").and_then(|a| a.get("emulator")).and_then(|e| e.as_str()) == Some("host"),
                     name,

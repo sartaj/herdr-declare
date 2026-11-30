@@ -453,6 +453,7 @@ impl<'a> Declare<'a> {
             screensharing_off: g.screensharing_off,
             claude_preseed: g.claude_preseed,
             herdr_at_boot: g.herdr_at_boot,
+            tcc: g.tcc.iter().map(|t| (t.client.clone(), t.services.clone(), t.target.clone())).collect(),
             dirs: m.dirs.keys().cloned().collect(),
         })
     }
@@ -762,8 +763,12 @@ impl<'a> Declare<'a> {
         for (stage, value, label) in pending {
             match hmc::guest::run_stage(drv, &m.name, &gs, stage) {
                 Ok(lines) => {
+                    let skipped = hmc::guest::was_skipped(&lines);
                     for l in &lines {
-                        self.say("=", &format!("machine {} guest {}: {l}", m.name, stage.id()));
+                        self.say(if skipped { "!" } else { "=" }, &format!("machine {} guest {}: {l}", m.name, stage.id()));
+                    }
+                    if skipped {
+                        continue;
                     }
                     if let Some(o) = st.section_mut("machines").get_mut(&m.name).and_then(Value::as_object_mut) {
                         if let Some(g) = o.entry("guest").or_insert_with(|| json!({})).as_object_mut() {

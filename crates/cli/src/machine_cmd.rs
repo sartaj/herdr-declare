@@ -126,6 +126,7 @@ fn guest_spec(m: &hm::VmDecl) -> Option<hmc::guest::GuestSpec> {
         screensharing_off: g.screensharing_off,
         claude_preseed: g.claude_preseed,
         herdr_at_boot: g.herdr_at_boot,
+        tcc: g.tcc.iter().map(|t| (t.client.clone(), t.services.clone(), t.target.clone())).collect(),
         dirs: m.dirs.keys().cloned().collect(),
     })
 }
@@ -253,8 +254,12 @@ fn provision_and_secrets(c: &Ctx) -> Result<(), String> {
             }
             println!("guest {}: {label}", m.name);
             let lines = hmc::guest::run_stage(&c.drv, &m.name, &gs, stage).map_err(|e| format!("guest {}: {e}", stage.id()))?;
+            let skipped = hmc::guest::was_skipped(&lines);
             for l in lines {
                 println!("guest {}: {l}", m.name);
+            }
+            if skipped {
+                continue;
             }
             with_state(c, |st| {
                 if let Some(o) = st.section_mut("machines").get_mut(&m.name).and_then(Value::as_object_mut) {

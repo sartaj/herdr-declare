@@ -14,8 +14,12 @@ pub const VM_DRIVERS: [&str; 1] = ["tart"];
 pub const VM_KEYS: [&str; 13] =
     ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi", "guest"];
 const PROVISION_KEYS: [&str; 5] = ["brew", "npm", "run", "herdr", "casks"];
-const GUEST_KEYS: [&str; 7] =
-    ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot"];
+const GUEST_KEYS: [&str; 8] =
+    ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot", "tcc"];
+const TCC_KEYS: [&str; 3] = ["client", "services", "target"];
+/// Grantable privacy services (the `kTCCService` suffix).
+pub const TCC_SERVICES: [&str; 8] =
+    ["ScreenCapture", "Accessibility", "AppleEvents", "ListenEvent", "PostEvent", "SystemPolicyAllFiles", "Camera", "Microphone"];
 const SECRETS_KEYS: [&str; 5] = ["provider", "prefix", "names", "env_vars", "files"];
 const MOSHI_KEYS: [&str; 4] = ["pair_token", "hooks", "host_access", "name"];
 const SECRET_PROVIDERS: [&str; 1] = ["gopass"];
@@ -46,6 +50,10 @@ fn hostname_re() -> &'static Regex {
 fn cask_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._@+/-]*$").unwrap())
+}
+fn tcc_client_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^([A-Za-z0-9][A-Za-z0-9._-]*|/[A-Za-z0-9._/@+-]+)$").unwrap())
 }
 fn prefix_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -196,8 +204,43 @@ fn guest_errors(wh: &str, n: &Node, has_secrets: bool, e: &mut Vec<String>) {
         }
     }
     if let Some(a) = m.get(&Key::s("screensharing")) {
-        if a.as_str() != Some("off") {
+        // YAML 1.1 reads a bare `off` as false
+        if a.as_str() != Some("off") && a.as_bool() != Some(false) {
             e.push(format!("{wg} screensharing must be off"));
+        }
+    }
+    if let Some(t) = m.get(&Key::s("tcc")) {
+        match t.as_seq() {
+            None => e.push(format!("{wg} tcc must be a list of {{client, services}} entries")),
+            Some(items) => {
+                for it in items {
+                    let Some(im) = it.as_map() else {
+                        e.push(format!("{wg} tcc entries must be maps with client and services"));
+                        continue;
+                    };
+                    e.extend(unknown(&format!("{wg} tcc"), im, &TCC_KEYS));
+                    if !im.get(&Key::s("client")).and_then(|c| c.as_str()).is_some_and(|c| tcc_client_re().is_match(c)) {
+                        e.push(format!("{wg} tcc client must be a bundle id (com.apple.Terminal) or an absolute path without spaces"));
+                    }
+                    let svcs: Vec<&str> = im.get(&Key::s("services")).and_then(|x| x.as_seq()).map(|x| x.iter().filter_map(|y| y.as_str()).collect()).unwrap_or_default();
+                    if svcs.is_empty() || im.get(&Key::s("services")).and_then(|x| x.as_seq()).is_some_and(|x| x.len() != svcs.len()) {
+                        e.push(format!("{wg} tcc services must be a non-empty list of: {}", TCC_SERVICES.join(", ")));
+                    }
+                    for sv in &svcs {
+                        if !TCC_SERVICES.contains(sv) {
+                            e.push(format!("{wg} tcc service {sv} is unknown (known: {})", TCC_SERVICES.join(", ")));
+                        }
+                    }
+                    if let Some(tg) = im.get(&Key::s("target")) {
+                        if !tg.as_str().is_some_and(|c| tcc_client_re().is_match(c)) {
+                            e.push(format!("{wg} tcc target must be a bundle id (default com.apple.systemevents)"));
+                        }
+                        if !svcs.contains(&"AppleEvents") {
+                            e.push(format!("{wg} tcc target only applies to the AppleEvents service"));
+                        }
+                    }
+                }
+            }
         }
     }
     for k in ["claude_preseed", "herdr_at_boot"] {

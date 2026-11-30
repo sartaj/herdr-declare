@@ -31,6 +31,8 @@ pub struct GuestSpec {
     pub screensharing_off: bool,
     pub claude_preseed: bool,
     pub herdr_at_boot: bool,
+    /// (client, services, AppleEvents target)
+    pub tcc: Vec<(String, Vec<String>, Option<String>)>,
     /// Names of the declared shared dirs.
     pub dirs: Vec<String>,
 }
@@ -42,6 +44,7 @@ pub enum Stage {
     Screensharing,
     ClaudePreseed,
     HerdrAtBoot,
+    Tcc,
     AdminPassword,
 }
 
@@ -53,6 +56,7 @@ impl Stage {
             Stage::Screensharing => "screensharing",
             Stage::ClaudePreseed => "claude_preseed",
             Stage::HerdrAtBoot => "herdr_at_boot",
+            Stage::Tcc => "tcc",
             Stage::AdminPassword => "admin_password",
         }
     }
@@ -77,6 +81,10 @@ impl GuestSpec {
         }
         if self.herdr_at_boot {
             v.push((Stage::HerdrAtBoot, json!(true), "herdr at boot (LaunchAgent, tmux session herdr)".into()));
+        }
+        if !self.tcc.is_empty() {
+            let n: usize = self.tcc.iter().map(|t| t.1.len()).sum();
+            v.push((Stage::Tcc, json!(self.tcc), format!("tcc grants ({n} across {} clients, needs SIP off)", self.tcc.len())));
         }
         if self.admin_password_rotate {
             v.push((Stage::AdminPassword, json!("rotate"), "admin password rotate (gopass, auto-login kept)".into()));
@@ -108,6 +116,7 @@ pub fn run_stage(d: &dyn Driver, vm: &str, spec: &GuestSpec, stage: Stage) -> Re
         Stage::Screensharing => run_script(d, vm, SCREENSHARING, &[], None, "screensharing"),
         Stage::ClaudePreseed => claude_preseed(d, vm, spec),
         Stage::HerdrAtBoot => run_script(d, vm, HERDR_AT_BOOT, &[], None, "herdr at boot"),
+        Stage::Tcc => tcc(d, vm, spec),
         Stage::AdminPassword => admin_password(d, vm, spec),
     }
 }
@@ -208,6 +217,80 @@ else
   echo "LaunchAgent: no login session yet, it loads at the next login"
 fi
 "#;
+
+/// A stage that did nothing on purpose returns lines starting with this; it is not recorded, so it is retried.
+pub const SKIPPED: &str = "skipped:";
+
+pub fn was_skipped(lines: &[String]) -> bool {
+    lines.first().is_some_and(|l| l.starts_with(SKIPPED))
+}
+
+/// service name -> (TCC.db service, true when it lives in the system DB, else the user's)
+fn tcc_service(name: &str) -> Option<(&'static str, bool)> {
+    Some(match name {
+        "ScreenCapture" => ("kTCCServiceScreenCapture", true),
+        "Accessibility" => ("kTCCServiceAccessibility", true),
+        "ListenEvent" => ("kTCCServiceListenEvent", true),
+        "PostEvent" => ("kTCCServicePostEvent", true),
+        "SystemPolicyAllFiles" => ("kTCCServiceSystemPolicyAllFiles", true),
+        "AppleEvents" => ("kTCCServiceAppleEvents", false),
+        "Camera" => ("kTCCServiceCamera", false),
+        "Microphone" => ("kTCCServiceMicrophone", false),
+        _ => return None,
+    })
+}
+
+/// The sqlite statements for the system DB and the user DB. Clients and targets are validated by the manifest
+/// (no quotes, no spaces), and the rows are replaced, so a rerun changes nothing but the timestamp.
+pub fn tcc_sql(entries: &[(String, Vec<String>, Option<String>)]) -> Result<(String, String)> {
+    let (mut sys, mut usr) = (String::new(), String::new());
+    for (client, services, target) in entries {
+        if !client.chars().all(|c| c.is_ascii_alphanumeric() || "._-/@+".contains(c)) {
+            return Err(Error::msg(format!("tcc client {client} has characters that are not allowed")));
+        }
+        let ctype = if client.starts_with('/') { 1 } else { 0 };
+        for sv in services {
+            let (svc, system) = tcc_service(sv).ok_or_else(|| Error::msg(format!("unknown tcc service {sv}")))?;
+            let (itype, ident) = if sv == "AppleEvents" { (0, target.clone().unwrap_or_else(|| "com.apple.systemevents".into())) } else { (0, "UNUSED".to_string()) };
+            if !ident.chars().all(|c| c.is_ascii_alphanumeric() || "._-/@+".contains(c)) {
+                return Err(Error::msg(format!("tcc target {ident} has characters that are not allowed")));
+            }
+            let row = format!(
+                "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags) VALUES ('{svc}', '{client}', {ctype}, 2, 4, 1, {itype}, '{ident}', 0);\n"
+            );
+            if system { sys.push_str(&row) } else { usr.push_str(&row) }
+        }
+    }
+    Ok((sys, usr))
+}
+
+/// Guest: stdin is the system SQL, a `--USER--` line, then the user SQL. Skips (exit 20) when SIP is on.
+const TCC_SCRIPT: &str = r#"set -e
+umask 077
+if ! csrutil status 2>/dev/null | grep -qi 'disabled'; then echo "skipped: SIP is on in the guest, TCC.db cannot be written (disable it from recovery, then rerun)"; exit 20; fi
+all="$(cat)"
+sys="${all%%--USER--*}"; usr="${all#*--USER--}"
+if [ -n "$(printf %s "$sys" | tr -d '[:space:]')" ]; then
+  printf '%s' "$sys" | sudo -n sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db"
+  echo "system TCC.db: $(printf %s "$sys" | grep -c INSERT) grants"
+fi
+if [ -n "$(printf %s "$usr" | tr -d '[:space:]')" ]; then
+  mkdir -p "$HOME/Library/Application Support/com.apple.TCC"
+  printf '%s' "$usr" | sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+  echo "user TCC.db: $(printf %s "$usr" | grep -c INSERT) grants"
+fi
+"#;
+
+fn tcc(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
+    let (sys, usr) = tcc_sql(&spec.tcc)?;
+    let input = format!("{sys}--USER--\n{usr}");
+    let o = guest_sh(d, vm, TCC_SCRIPT, &[], Some(input.as_bytes()))?;
+    if o.code == 20 {
+        return Ok(o.out_str().lines().map(String::from).collect());
+    }
+    let o = guest_check(o, "guest tcc")?;
+    Ok(o.out_str().lines().map(String::from).collect())
+}
 
 /// Guest: print the shared dirs and the git repos one level below them. Args: dir names.
 const LIST_DIRS: &str = r#"for n in "$@"; do
