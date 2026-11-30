@@ -16,6 +16,10 @@ pub struct Env {
     pub notify: String,
     pub ledger_dir: String,
     pub python: String,
+    /// `runtime.globals.ledger_script`: absolute path of the ledger CLI; None turns ledger items off.
+    pub ledger_script: Option<String>,
+    /// `runtime.globals.owner`: who an escalated item is addressed to.
+    pub owner: String,
     pub config_path: PathBuf,
 }
 
@@ -42,6 +46,8 @@ impl Env {
             notify: s_of(&cfg.raw, &["globals", "notify"]).unwrap_or_default(),
             ledger_dir: s_of(&cfg.raw, &["globals", "ledger_dir"]).unwrap_or_default(),
             python: s_of(&cfg.raw, &["_machine", "python"]).unwrap_or_else(|| "python3".into()),
+            ledger_script: s_of(&cfg.raw, &["globals", "ledger_script"]),
+            owner: s_of(&cfg.raw, &["globals", "owner"]).unwrap_or_else(|| "owner".into()),
             config_path: PathBuf::from(s_of(&cfg.raw, &["_path"]).unwrap_or_default()),
             log_dir,
             state_dir,
@@ -53,9 +59,6 @@ impl Env {
         self.log_dir.join("policy")
     }
 
-    pub fn orch_dir(&self) -> PathBuf {
-        self.root.join("ceo").join("orchestration")
-    }
 }
 
 /// Append one line to a file, creating its directory. Errors are swallowed (a log never blocks).

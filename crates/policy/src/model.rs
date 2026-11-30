@@ -148,7 +148,7 @@ pub fn decide(env: &Env, agent: &str, d: &Dialog, skill: &str, model: &str, limi
 /// approver.decide. Never raises. `timeout` bounds the model call.
 pub fn decide_with(_env: &Env, agent: &str, d: &Dialog, skill: &str, model: &str, limits: Option<&str>, timeout: Duration) -> Decision {
     if d.kind == "os" {
-        return esc("OS permission prompt: only Sartaj can grant it");
+        return esc("OS permission prompt: only the owner can grant it");
     }
     if d.kind == "permission" && DANGER_RE.is_match(&d.region) {
         return esc("command text names a push, merge, deploy, delete, sudo or force (hard-limit candidate)");

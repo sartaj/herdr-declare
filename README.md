@@ -1,42 +1,62 @@
 # herdr-declare
 
-Declarative control of a swarm of Claude Code agents running in herdr.
-
-You describe your agents in one manifest (`.herdr-declared/.herdr-declare.yml`): who reports to whom, which worktree each one works in, their loops, skills and approval policy. herdr-declare makes herdr match it:
-
-- `plan` shows what would change (`+` create, `~` update, `-` delete), read-only.
-- `apply` creates what is new, updates what drifted and removes only what it created. A dirty worktree is never deleted; it is handed to the agent's lead.
-- A supervisor keeps declared agents alive, re-arms idle ones and installs their loops.
-- An event-driven runner subscribes to herdr events, so a blocked agent is handled at once instead of on a poll.
-- Approval policies with tiers: routine calls are answered by policy, risky ones (push, merge, deploy, deletes, outbound network, edits to its own config) always wait for a human. Claude Code hooks first, reading the screen only as a fallback.
-
-## Status
-
-Alpha. It runs one real multi-agent setup today, and the manifest format still carries settings from that setup. A small generic example manifest and config for the remaining setup-specific defaults are next.
+A herdr plugin that lets you declare a swarm of Claude Code agents in one YAML manifest, then makes herdr match it: who reports to whom, which worktree each agent works in, their loops and skills, an approval policy that answers routine prompts and holds risky ones for you, and optional Tart macOS VMs for agents to run in.
 
 ## Install
 
-Requires herdr 0.9.5 or newer, Rust (stable) and macOS.
+Requires macOS, herdr 0.9.5 or newer, and a Rust toolchain (the plugin builds itself on install).
+
+```sh
+herdr plugin install sartaj/herdr-declare
+```
+
+herdr runs the plugin's `[[build]]` step (`cargo build --release`) and links the directory. To work from a clone instead:
 
 ```sh
 git clone https://github.com/sartaj/herdr-declare.git
 cd herdr-declare
 cargo build --release
-herdr plugin link .
+target/release/herdr-declare up      # builds, links the plugin and records the repo it manages
 ```
 
-Or run `target/release/herdr-declare up`, which builds, links the plugin and records your repo.
+herdr 0.9 does not bind keys from a plugin manifest. The `keys` block of your manifest renders `[[keys.command]]` entries into herdr's `config.toml` on `apply`.
 
-## Use
+## Quickstart
 
-From inside a repo that has `.herdr-declared/.herdr-declare.yml` (or pass `--root <dir>`):
+The managed repo is any repo with a manifest at `.herdr-declared/.herdr-declare.yml`. Two small manifests are in [`examples/`](examples):
 
 ```sh
-herdr-declare validate
-herdr-declare plan
-herdr-declare apply
-herdr-declare doctor
+herdr-declare --root examples/minimal validate   # check the manifest
+herdr-declare --root examples/minimal plan       # read-only: + create, ~ update, - delete
+herdr-declare --root examples/minimal apply      # make herdr match it
 ```
+
+Inside your own repo, drop `--root`. The root is found from `--root`, then `HERDR_DECLARE_ROOT`, then the nearest directory above the cwd that holds a manifest, and for plugin actions the root `herdr-declare up` recorded (in `~/.config/herdr-declare/root`, or `$HERDR_DECLARE_CONFIG_DIR`). It is never taken from where the binary lives. `herdr-declare doctor` is a read-only health check; `herdr-declare schema` prints the manifest JSON Schema.
+
+## Key concepts
+
+- **Agents.** A roster with `reports_to` for the hierarchy. An agent with no `reports_to` is the lead, driven by hand. Everyone else is a supervised employee with its own worktree and a state file.
+- **Plan and apply.** `plan` shows what would change. `apply` creates what is new, updates what drifted and removes only what it created. A dirty worktree is never deleted; it is handed to the agent's lead.
+- **Supervisor and keep-alive.** A supervisor keeps declared agents alive, re-arms idle ones and installs their loops. Rules under `keepalive.rules` decide what to do per herdr status.
+- **Loops and skills.** `skills` maps a name to a directory holding `SKILL.md`. A loop runs a skill on an interval inside an agent's own Claude session.
+- **Approval policies.** Tiers under `approval_policies`: routine calls are answered by policy; risky ones (push, merge, deploy, deletes, outbound network, edits to its own config) always wait for a human. Claude Code hooks are used first, reading the screen only as a fallback. Opt an agent in with `approvals: all`.
+- **Event-driven runner.** `herdr-declare runner` subscribes to herdr events, so a blocked agent is handled at once instead of on a poll.
+- **Machines.** Declared Tart macOS VMs; see below.
+- **MCP server.** `herdr-declare mcp` lets a parent Claude Code session control declared machines; see [docs/mcp.md](docs/mcp.md).
+
+## Configuration
+
+These optional keys under `runtime.globals` default to off or generic. Relative paths resolve against the managed repo.
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `owner` | `owner` | Name an escalated approval item is addressed to. |
+| `ledger_script` | unset | A ledger CLI (run with `python3`, or `HERDR_DECLARE_PYTHON`) that takes `add`, `close` and `relay` subcommands. Unset means escalations send only the text, and a removed agent's worktree relay is skipped with a log line. |
+| `employees_script` | unset | A script called as `<script> start <agent>` to restart a session (also `ORCH_EMPLOYEES_SH`). Unset means the supervisor never restarts a session itself. |
+| `label_prefix` | `com.herdr-declare` | Prefix of launchd labels for `jobs` that set no `label`. |
+| `merged_into` | `[]` | Extra branches besides `main` that count as merged when deciding whether a worktree has unmerged work. |
+
+Other defaults: agent worktrees start from `main` unless `defaults.agent.base` says otherwise; logs and markers live next to `runtime.globals.supervise_log`; `relay.employees_dir` defaults to `~/.config/herdr-declare/employees`. The keys `keepalive.coceo_names` and `keepalive.coceo_regex` name the lead agent that proposals and scheduled prompts go to, and `schedules.<id>.target` must be `co-ceo` (legacy spelling of "the lead").
 
 ## Machines
 
@@ -145,6 +165,13 @@ machines:
 ```
 
 This sequence is documentation: it has not been run against a real Apple Account, and the pane's wording changes between macOS releases.
+
+## Requirements
+
+- macOS (Apple silicon for the VM features)
+- herdr 0.9.5 or newer
+- A Rust toolchain (stable) to build
+- Optional: [Tart](https://tart.run) for `machines:`, [gopass](https://www.gopass.pw) for `secrets:`, Xcode command line tools for the OCR helper behind `ui:`
 
 ## License
 

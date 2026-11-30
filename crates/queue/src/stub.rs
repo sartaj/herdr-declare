@@ -5,13 +5,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// The log directory: `dirname($ORCH_LOG)` when set (parity runs redirect every log), else
-/// `~/Library/Logs/evergreen`.
+/// `~/Library/Logs/herdr-declare`.
 pub fn log_dir() -> PathBuf {
     if let Some(p) = std::env::var("ORCH_LOG").ok().as_deref().and_then(|l| Path::new(l).parent()).filter(|p| !p.as_os_str().is_empty()) {
         return p.to_path_buf();
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
-    PathBuf::from(home).join("Library/Logs/evergreen")
+    PathBuf::from(home).join("Library/Logs/herdr-declare")
 }
 
 /// Stand-in for the dash queue API: an append-only JSONL log. Lines are

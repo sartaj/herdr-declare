@@ -381,13 +381,28 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
         if ld.starts_with('/') { ld } else { path_join(&repo_root, &ld) }
     };
     g.insert("ledger_dir".into(), ledger.into());
+    // optional scripts: relative paths resolve against the repo root; unset means the feature is off
+    let rel = |s: &str| {
+        let s = expand_user(s);
+        if s.starts_with('/') { s } else { path_join(&root.to_string_lossy(), &s) }
+    };
+    if let Some(s) = g.get("ledger_script").and_then(|v| v.as_str()).map(rel) {
+        g.insert("ledger_script".into(), s.into());
+    }
+    let emp = envo("ORCH_EMPLOYEES_SH").or_else(|| g.get("employees_script").and_then(|v| v.as_str()).map(String::from));
+    if let Some(s) = emp.as_deref().map(rel) {
+        g.insert("employees_script".into(), s.into());
+    }
+    g.entry("owner").or_insert_with(|| "owner".into());
+    g.entry("label_prefix").or_insert_with(|| "com.herdr-declare".into());
+    let supervise_dir = Path::new(&cur(g, "supervise_log")).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
 
     let mut rl = merged(
         serde_json::json!({
             "resend_minutes": 15, "max_sends": 3, "held_alert_minutes": 30, "due": "15m",
             "overdue_text": "Relay to {to} not acknowledged after {n} tries: {title}",
-            "held_text": "Evergreen: relay to {to} held {mins} min (pane {status}): {title}",
-            "employees_dir": "{drive}/Evergreen/04 Company/employees",
+            "held_text": "herdr-declare: relay to {to} held {mins} min (pane {status}): {title}",
+            "employees_dir": "{home}/.config/herdr-declare/employees",
         }),
         raw.get("relay"),
     );
@@ -398,7 +413,7 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
     let mut ro = merged(
         serde_json::json!({
             "window_tokens": 1000000, "soon_pct": 60, "now_pct": 75, "quiet_user_minutes": 3,
-            "quiet_assistant_minutes": 1, "due": "30m", "agent": "co-ceo", "owner": "coordinator",
+            "quiet_assistant_minutes": 1, "due": "30m", "agent": "coordinator", "owner": "coordinator",
             "transcripts_dir": "{home}/.claude/projects/{git_slug}",
         }),
         raw.get("rotate"),
@@ -415,7 +430,7 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
 
     let mut pl = merged(
         serde_json::json!({
-            "superior_due_min": 30, "marker_dir": "~/Library/Logs/evergreen/supervise-state",
+            "superior_due_min": 30, "marker_dir": format!("{supervise_dir}/supervise-state"),
             "approve_keys": ["Enter"], "reject_keys": ["Escape"],
         }),
         raw.get("plans"),
@@ -426,10 +441,5 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
 
     raw.insert("_path".into(), p.to_string_lossy().into_owned().into());
     raw.insert("_repo_root".into(), repo_root.clone().into());
-    let ceo = match envo("ORCH_CEO_DIR") {
-        Some(c) => abspath(&expand_user(&c)),
-        None => path_join(&repo_root, "ceo"),
-    };
-    raw.insert("_ceo_dir".into(), ceo.into());
     Ok(Config { raw: Value::Object(raw) })
 }

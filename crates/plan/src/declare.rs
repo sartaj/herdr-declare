@@ -1,4 +1,4 @@
-//! `plan` and `apply`: port of `ceo/orchestration/declare.py`. Every line text is the f-string of the Python.
+//! `plan` and `apply`: port of the original declare script. Every line text is the f-string of the Python.
 use crate::state::{load_state, new_state, save_state, State, StateError};
 use crate::supervisor::{OutMode, Supervisor};
 use crate::util::*;
@@ -14,9 +14,10 @@ mod steps;
 /// More agent removals than this need --yes.
 pub const GATE: usize = 3;
 const PAUSE_RULE: &str = "declare.delete";
-/// A branch with nothing outside base + these has no unmerged work.
-const MERGED_INTO: [&str; 2] = ["main", "co-ceo"];
-const DEFAULT_BASE: &str = "employees/setup";
+/// A branch with nothing outside base + these has no unmerged work. `runtime.globals.merged_into` adds more.
+const MERGED_INTO: [&str; 1] = ["main"];
+/// Base branch of an agent worktree when the manifest names none (`defaults.agent.base`).
+const DEFAULT_BASE: &str = "main";
 
 struct Before {
     agents: BTreeSet<String>,
@@ -257,7 +258,7 @@ impl<'a> Declare<'a> {
     }
 
     /// None when the worktree is gone, else {dirty, unmerged}. Clean = no uncommitted or untracked files AND no
-    /// commits outside base, main and co-ceo.
+    /// commits outside base, main and `globals.merged_into`.
     fn wt_status(&self, wt: &Value) -> Option<WtStatus> {
         let path = gs(wt, "path").unwrap_or("");
         if !Path::new(path).is_dir() {
@@ -266,8 +267,10 @@ impl<'a> Declare<'a> {
         let (rc, out) = self.git(&["status", "--porcelain"], Some(path));
         let dirty = if rc == 0 { Some(py_splitlines(&out).len() as i64) } else { None };
         let base = gs(wt, "base").filter(|b| !b.is_empty()).unwrap_or(DEFAULT_BASE);
-        let refs: Vec<&str> = [base, MERGED_INTO[0], MERGED_INTO[1]]
-            .into_iter()
+        let extra: Vec<&str> = self.cfg["globals"]["merged_into"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let refs: Vec<&str> = std::iter::once(base)
+            .chain(MERGED_INTO)
+            .chain(extra)
             .filter(|r| self.git(&["rev-parse", "--verify", "-q", r], None).0 == 0)
             .collect();
         let branch = gs(wt, "branch").unwrap_or("");
@@ -576,7 +579,7 @@ impl<'a> Declare<'a> {
         Ok(())
     }
 
-    /// Forget an agent. Worktrees it held for others move up to its own lead (or to needs Sartaj).
+    /// Forget an agent. Worktrees it held for others move up to its own lead (or to the owner).
     fn drop_record(&mut self, st: &mut State, n: &str, reports: &IndexMap<String, Option<String>>) {
         let lead = self.lead_of(n, reports);
         let inherited: Vec<Value> =
@@ -645,7 +648,7 @@ impl<'a> Declare<'a> {
         true
     }
 
-    /// Clean: delete with its branch. Dirty: inherit up the hierarchy with one relay, or needs Sartaj. True when the
+    /// Clean: delete with its branch. Dirty: inherit up the hierarchy with one relay, or needs the owner. True when the
     /// agent's record may be dropped.
     fn retire_worktree(&mut self, st: &mut State, n: &str, reports: &IndexMap<String, Option<String>>) -> bool {
         let Some(wt) = st.agent(n).and_then(|r| r.get("worktree")).filter(|w| truthy(w)).cloned() else { return true };
@@ -676,7 +679,7 @@ impl<'a> Declare<'a> {
                 st.orphans_mut().push(entry);
                 obj(st.agent_mut(n).expect("record")).insert("worktree".into(), Value::Null);
                 self.fresh.insert(path.clone());
-                self.dlog(n, &format!("worktree {path} has work and no lead, needs Sartaj"), "declare.orphan");
+                self.dlog(n, &format!("worktree {path} has work and no lead, needs the owner"), "declare.orphan");
                 if self.apply {
                     self.sup.alert(
                         &format!("declare-orphan-{n}"),
@@ -691,7 +694,7 @@ impl<'a> Declare<'a> {
     }
 
     // ---------- inherited / orphan worktrees ----------
-    /// One relay per inherited entry, ever: relayed flips to true only after ledger.py accepted it.
+    /// One relay per inherited entry, ever: relayed flips to true only after the ledger script accepted it.
     fn relay_pending(&mut self, st: &mut State) {
         if !self.apply {
             return;
@@ -711,7 +714,10 @@ impl<'a> Declare<'a> {
                     pystr(&e["branch"]),
                     s.describe()
                 );
-                let ledger = format!("{}/ceo/orchestration/ledger.py", self.root);
+                let Some(ledger) = gs(&self.cfg["globals"], "ledger_script").map(String::from) else {
+                    self.dlog(&lead, &format!("relay for worktree {} skipped: no runtime.globals.ledger_script", pystr(&e["path"])), "declare.relay");
+                    continue;
+                };
                 let argv: Vec<String> = [&self.python, &ledger, "relay", "--from", "herdr-declare", "--to", &lead, "--text", &text]
                     .iter()
                     .map(|s| s.to_string())
@@ -1134,7 +1140,7 @@ impl<'a> Declare<'a> {
                 merged_notes.push((old.clone(), a.name.clone()));
                 let rec = st.agent(old).cloned().unwrap_or_default();
 if self.sup.coceo.is_none() {
-                    self.sup.coceo = self.sup.find_coceo(); // the found co-CEO counts as hand-driven too
+                    self.sup.coceo = self.sup.find_coceo(); // the found coordinator counts as hand-driven too
                 }
                                 let coceo_names = self.sup.g()["coceo_names"].as_array().is_some_and(|c| c.iter().any(|x| x.as_str() == Some(old)));
                 if rec.get("supervised") == Some(&Value::Bool(false))
@@ -1254,7 +1260,7 @@ if self.sup.coceo.is_none() {
         }
         if !self.apply {
             if !self.needs.is_empty() {
-                self.out("needs Sartaj");
+                self.out("needs the owner");
                 for line in &self.needs {
                     self.out(&format!("  {line}"));
                 }

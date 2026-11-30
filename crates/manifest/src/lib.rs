@@ -1,5 +1,5 @@
 //! hd-manifest: the herdr-declare manifest. Loading matches PyYAML `safe_load`; validation, the
-//! internal dict and `load()` are ports of `ceo/orchestration/orchconf.py`.
+//! internal dict and `load()` are ports of the original config loader.
 #![allow(clippy::collapsible_if)] // the checks mirror orchconf.py one to one, nested ifs included
 mod machine;
 mod manifest;

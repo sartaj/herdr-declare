@@ -39,7 +39,7 @@ static SHELL_META_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[;&|`><\n\
 pub enum Tier {
     Routine,
     Review,
-    Sartaj,
+    Owner,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -167,7 +167,7 @@ fn guard(policy: &ApprovalPolicy, tool: &str, text: &str, input: &Value, cwd: &s
             if let Some(r) = protected_rule(&p, &base, root.as_deref(), true) {
                 return Some(r);
             }
-            // a write that does not resolve, or lands outside the working directory, goes to Sartaj
+            // a write that does not resolve, or lands outside the working directory, goes to the owner
             if !under_cwd(&p, cwd) {
                 return Some("outside-cwd");
             }
@@ -194,7 +194,7 @@ fn guard(policy: &ApprovalPolicy, tool: &str, text: &str, input: &Value, cwd: &s
     if policy.tier2.outside_cwd && input_paths(input).iter().any(|p| !under_cwd(p, cwd)) {
         return Some("outside-cwd");
     }
-    // a Bash command naming a path outside cwd (`cat ~/.ssh/id_rsa`, `ln -s /etc/x y`) goes to Sartaj too
+    // a Bash command naming a path outside cwd (`cat ~/.ssh/id_rsa`, `ln -s /etc/x y`) goes to the owner too
     if policy.tier2.outside_cwd && an.is_some_and(|a| !words_under_cwd(&a.arg_words, cwd)) {
         return Some("outside-cwd");
     }
@@ -439,7 +439,7 @@ fn fallback_log_dir() -> PathBuf {
             return p.to_path_buf();
         }
     }
-    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/Logs/evergreen")
+    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/Logs/herdr-declare")
 }
 
 fn iso_now() -> String {

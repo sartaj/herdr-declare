@@ -1,5 +1,5 @@
-//! hd-plan: `plan` and `apply` (port of `ceo/orchestration/declare.py`) and the keep-alive supervisor
-//! (port of `supervisor.py`). Strings and ordering are copied from the Python, line by line.
+//! hd-plan: `plan` and `apply` (port of the original declare script) and the keep-alive supervisor
+//! (port of the original supervisor script). Strings and ordering are copied from the Python, line by line.
 #![allow(clippy::collapsible_if)] // mirrors the Python control flow one to one
 mod declare;
 mod state;

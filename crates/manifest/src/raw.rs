@@ -37,6 +37,14 @@ pub const AGENT_KEYS: [&str; 16] = [
 ];
 // AGENT_KEYS in Python also holds "every"; kept separately so the array length stays obvious.
 const AGENT_KEYS_EXTRA: [&str; 1] = ["every"];
+/// Optional `runtime.globals` keys. All default to off or generic; see the README, "Configuration".
+const GLOBALS_OPTIONAL: [(&str, T); 5] = [
+    ("ledger_script", T::Str),
+    ("owner", T::Str),
+    ("label_prefix", T::Str),
+    ("employees_script", T::Str),
+    ("merged_into", T::List),
+];
 const BUILTIN_KEYS: [&str; 6] = ["builtin", "model", "skill", "strategy", "every", "enabled"];
 const LOOP_KEYS: [&str; 5] = ["id", "agent", "every", "skill", "enabled"];
 const SUPERVISOR_SCHEMA: [&str; 5] = ["notify_gap", "resume_prompt", "coceo_names", "coceo_regex", "login_tail_lines"];
@@ -575,7 +583,11 @@ pub fn validate_raw(raw: &Value, root: &Path, manifest: bool) -> Vec<String> {
                 continue;
             }
         };
-        let names: Vec<&str> = keys.iter().map(|(k, _)| *k).collect();
+        let mut names: Vec<&str> = keys.iter().map(|(k, _)| *k).collect();
+        if *section == "globals" {
+            names.extend(GLOBALS_OPTIONAL.iter().map(|(k, _)| *k));
+            check_typed(&mut errs, "globals", tbl, &GLOBALS_OPTIONAL, true);
+        }
         for k in unknown_keys(tbl, &names) {
             errs.push(format!("[{section}] unknown key: {}", py_repr(&Value::String(k))));
         }

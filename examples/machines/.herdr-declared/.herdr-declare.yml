@@ -1,0 +1,91 @@
+# Machines example: one Tart macOS VM with secrets, a guest block and a UI sequence.
+# `validate` and `plan` need neither Tart nor gopass; `machine up dev` does.
+#   herdr-declare --root examples/machines validate
+#   herdr-declare --root examples/machines plan
+version: 1
+
+workspace:
+  name: machines-demo
+
+agents:
+  lead:
+    supervised: false
+    bucket: Work
+
+keepalive:
+  notify_gap: 21600
+  resume_prompt: 'Fresh session. Resume your work.'
+  coceo_names: [lead]
+  coceo_regex: ^lead$
+  login_tail_lines: 8
+  rules:
+    rest:
+      action: leave
+      note: left alone
+
+runtime:
+  globals:
+    supervise_log: ~/Library/Logs/herdr-declare/supervise.log
+    state_dir: ~/Library/Logs/herdr-declare/state
+    notify: /usr/bin/true
+    quiet_hours: [22, 8]
+    ledger_dir: .herdr-declared/ledger
+  lead_alarm:
+    agent: lead
+    ticks: 3
+    repeat_minutes: 30
+    text: 'lead blocked {mins} min (since {since}).'
+    cleared_text: 'lead taking prompts again ({mins} min).'
+  watchdog:
+    stale_minutes: 20
+    repeat_minutes: 60
+    text: 'supervisor silent {mins} min (last line {last}).'
+    wake_gap_minutes: 60
+    wake_text: 'checks did not run from {from} to {to}.'
+  ledger:
+    overdue_repeat_minutes: 60
+    text: 'overdue: {owner} owes {to}: {title} (due {due}, id {id}).'
+  repos:
+    demo:
+      auto_merge: false
+
+machines:
+  dev:
+    driver: tart
+    image: ghcr.io/cirruslabs/macos-tahoe-xcode:latest
+    cpu: 4
+    memory: 8G
+    disk: 80G
+    display: vnc-hypervisor        # host-side keyboard and screen, needed for ui: sequences
+    dirs: { work: ~/Git/vm-work/dev }
+    provision:
+      brew: [gh, node, tmux]
+      herdr: true
+    # Secrets live in gopass on the Mac, under <prefix>/<name>, and are synced into the guest.
+    secrets:
+      provider: gopass
+      prefix: herdr-vm/dev
+      names: [github-token, apple-id, apple-password]
+      env_vars: { GH_TOKEN: github-token }
+    guest:
+      hostname: dev
+      ssh: key_only
+      screensharing: off
+      claude_preseed: true
+      herdr_at_boot: true
+    # Named UI sequences driven from the Mac over VNC with OCR (run: manual means only `machine ui`).
+    ui:
+      apple-account:
+        run: manual
+        check: "defaults read MobileMeAccounts Accounts 2>/dev/null | grep -q AccountID"
+        steps:
+        - open: x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings
+        - wait_text: "Email or Phone Number"
+        - click_text: "Email or Phone Number"
+        - type_secret: apple-id
+        - key: enter
+        - wait_text: "Password"
+        - type_secret: apple-password
+        - key: enter
+        - expect_text_any: ["Apple Account", "iCloud"]
+          timeout: 180s
