@@ -61,6 +61,18 @@ pub struct World {
     pub approvals: Option<String>,
 }
 
+/// The `queue:` block. A missing block means disabled with the default path.
+#[derive(Clone, Debug, Serialize)]
+pub struct QueueDecl {
+    pub enabled: bool,
+    /// The JSONL log: `HERDR_DECLARE_QUEUE`, else the declared path, else `.herdr-declared/queue.jsonl` under the repo.
+    pub path: PathBuf,
+    /// `(workspace label, tab label)` of the tab that runs `queue tui`.
+    pub tab: Option<(String, String)>,
+    /// Show a herdr notification for a new high-priority item.
+    pub notify: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct KeyBinding {
     pub action: String,
@@ -254,7 +266,10 @@ impl Manifest {
 
     /// `{subagent name: absolute source file}`.
     pub fn subagents(&self) -> IndexMap<String, PathBuf> {
-        self.map("subagents").into_iter().filter_map(|(n, r)| r.as_str().map(|r| (n, self.root.join(r)))).collect()
+        self.map("subagents")
+            .into_iter()
+            .filter_map(|(n, r)| r.as_str().or_else(|| r.get("source").and_then(|s| s.as_str())).map(|r| (n, self.root.join(r))))
+            .collect()
     }
 
     pub fn agents(&self) -> Vec<AgentDecl> {
@@ -428,6 +443,27 @@ impl Manifest {
             min_herdr_version: opt_str(p.get("min_herdr_version")),
             path: opt_str(p.get("path")),
         })
+    }
+
+    pub fn queue(&self) -> QueueDecl {
+        let q = self.doc.get("queue").filter(|q| q.is_map());
+        let env_path = std::env::var("HERDR_DECLARE_QUEUE").ok().filter(|v| !v.is_empty());
+        let path = match env_path.or_else(|| opt_str(q.and_then(|q| q.get("path")))) {
+            Some(p) => {
+                let p = PathBuf::from(crate::expand_user(&p));
+                if p.is_absolute() { p } else { self.root.join(p) }
+            }
+            None => self.root.join(DECLARED_DIR).join("queue.jsonl"),
+        };
+        let tab = q.and_then(|q| q.get("tab")).filter(|t| t.is_map()).and_then(|t| {
+            Some((opt_str(t.get("workspace"))?, opt_str(t.get("name"))?))
+        });
+        QueueDecl {
+            enabled: q.is_some_and(|q| q.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true)),
+            path,
+            tab,
+            notify: q.and_then(|q| q.get("notify")).and_then(|b| b.as_bool()).unwrap_or(false),
+        }
     }
 
     /// Free-form maps kept as JSON: `queue`, `channels`, `brain`, `plugins`.

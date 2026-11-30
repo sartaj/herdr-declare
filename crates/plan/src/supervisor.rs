@@ -218,7 +218,7 @@ impl<'a> Supervisor<'a> {
     }
 
     /// Why `new` must not be started or restarted this run: a renamed_from source may still be alive (or unknowable).
-    fn rename_blocked(&self, new: &str) -> Option<String> {
+    pub fn rename_blocked(&self, new: &str) -> Option<String> {
         for old in self.renamed_from.get(new).into_iter().flatten() {
             match self.live(old) {
                 Ok(true) => return Some(format!("old name {old} still has a live session")),
@@ -672,15 +672,6 @@ impl<'a> Supervisor<'a> {
         use chrono::{Datelike, TimeZone, Timelike};
         let cfg: &'a Value = self.cfg;
         let Some(scheds) = cfg.get("schedule").and_then(Value::as_array).filter(|a| !a.is_empty()) else { return };
-        let Some(coceo) = self.coceo.clone() else { return };
-        if self.plan_pending(&coceo) {
-            self.log("co-ceo", "skip plan-pending", "plan.pending");
-            return;
-        }
-        let mut cst = self.status(&coceo);
-        if cst == "not running" {
-            cst = String::new();
-        }
         let t = local(self.now);
         let wday = t.weekday().number_from_monday() as i64;
         for s in scheds {
@@ -689,6 +680,30 @@ impl<'a> Supervisor<'a> {
             }
             let sid = gs(s, "id").unwrap_or("");
             let rid = format!("schedule.{sid}");
+            // `co-ceo` and `lead` mean the coordinator (else the root agent); any other target is an agent name
+            let want = gs(s, "target").unwrap_or("co-ceo");
+            let alias = want == "co-ceo" || want == "lead";
+            let target = if alias {
+                self.coceo.clone().or_else(|| {
+                    cfg["agent"].as_array().into_iter().flatten().find(|a| gs(a, "role") == Some("lead")).and_then(|a| gs(a, "name")).map(String::from)
+                })
+            } else {
+                Some(want.to_string())
+            };
+            let Some(coceo) = target else { continue };
+            let lname = if alias { "co-ceo".to_string() } else { coceo.clone() };
+            if !alias && self.agent(&coceo).is_none() {
+                self.log(&lname, &format!("{sid} target {coceo} is not running, skipped"), &rid);
+                continue;
+            }
+            if self.plan_pending(&coceo) {
+                self.log(&lname, "skip plan-pending", "plan.pending");
+                continue;
+            }
+            let mut cst = self.status(&coceo);
+            if cst == "not running" {
+                cst = String::new();
+            }
             let mut mf = format!("{}/sched-{sid}", self.sup);
             if sid == "comms" {
                 mf = format!("{}/comms-prompted", self.sup); // same marker as supervise.sh
@@ -743,15 +758,15 @@ impl<'a> Supervisor<'a> {
                 msg_notdue = format!("herdr={cst} {sid} slot not due or already fired");
             }
             if !due || skip {
-                self.log("co-ceo", &msg_notdue, &rid);
+                self.log(&lname, &msg_notdue, &rid);
                 continue;
             }
             if self.prompts_sent > 0 {
-                self.log("co-ceo", &format!("{sid} due ({detail}), deferred: one prompt per run"), &rid);
+                self.log(&lname, &format!("{sid} due ({detail}), deferred: one prompt per run"), &rid);
                 continue;
             }
             if self.dry {
-                self.log("co-ceo", &format!("{sid} due ({detail}), would prompt"), &rid);
+                self.log(&lname, &format!("{sid} due ({detail}), would prompt"), &rid);
                 self.prompts_sent += 1;
             } else if self.prompt(&coceo, gs(s, "prompt").unwrap_or("")) {
                 match &mark {
@@ -759,9 +774,9 @@ impl<'a> Supervisor<'a> {
                     None => self.touch(&mf),
                 }
                 self.prompts_sent += 1;
-                self.log("co-ceo", &format!("{sid} prompted ({detail})"), &rid);
+                self.log(&lname, &format!("{sid} prompted ({detail})"), &rid);
             } else {
-                self.log("co-ceo", &format!("{sid} prompt FAILED"), &rid);
+                self.log(&lname, &format!("{sid} prompt FAILED"), &rid);
             }
         }
     }

@@ -2,8 +2,8 @@
 
 `herdr-declare mcp` is a Model Context Protocol server over stdio (JSON-RPC 2.0, one JSON message per line). It lets a
 parent Claude Code session control the machines declared in the manifest. It has no async runtime and holds no
-state. Every tool shells out to this same binary's `machine ...` subcommand, always with the managed `--root`.
-Logs go to stderr only.
+state. Every machine tool shells out to this same binary's `machine ...` subcommand, always with the managed `--root`.
+The queue tools read and append the owner-queue log directly. Logs go to stderr only.
 
 ## Register it
 
@@ -32,6 +32,8 @@ claude mcp add herdr-declare -e HERDR_DECLARE_ROOT=/path/to/repo -- herdr-declar
 | `machine_copy_out` | `name`, `guest_path`, `host_path` | confirmation text |
 | `vm_agent_send` | `machine`, `agent`, `text` | output of `herdr agent prompt` inside the VM |
 | `vm_agent_read` | `machine`, `agent`, `lines` (default 60) | output of `herdr agent read` inside the VM |
+| `ask_owner` | `title`, optional `body`, `options` (up to 6), `kind` (`decision`, `review`, `approval`, `question`, `fyi`), `priority` (`high`, `normal`), `agent` | JSON text `{"id":"Q7","status":"open"}`, returned at once; the agent keeps working and the answer is typed into its session later (see the README, Queue) |
+| `queue_status` | `id` | JSON text: the item with `status` (`open`, `answered`, `relayed`), `answer`, `relayed_at` |
 
 Tool failures return `isError: true` with a text message. They never end the server. Unknown tools and bad
 JSON-RPC return protocol errors.

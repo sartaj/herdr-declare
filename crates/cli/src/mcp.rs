@@ -1,6 +1,7 @@
 //! `herdr-declare mcp`: a Model Context Protocol server over stdio (JSON-RPC 2.0, newline-delimited) that lets a
-//! parent Claude Code session control declared machines. Every tool shells out to this same binary's
+//! parent Claude Code session control declared machines. Every machine tool shells out to this same binary's
 //! `machine ...` subcommand, so the server never touches a VM driver, a secret store or the host's herdr itself.
+//! The two queue tools (`ask_owner`, `queue_status`) work on the owner-queue log in this process.
 //! Logs go to stderr only. Stdout carries protocol messages and nothing else.
 use hd_manifest as hm;
 use serde_json::{Value, json};
@@ -64,7 +65,7 @@ fn handle(msg: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "herdr-declare", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Control declared macOS VMs. Every tool acts on a machine by name; vm_agent_* act only on agents inside that VM."
+                "instructions": "Control declared macOS VMs. Every machine tool acts on a machine by name; vm_agent_* act only on agents inside that VM. ask_owner files a question or decision for the human owner and returns an id at once; keep working, the answer arrives in your session as '[queue Q<n>] answer: ...'. queue_status reports where an item stands."
             }))
         }
         "ping" => ok(json!({})),
@@ -111,6 +112,17 @@ fn tool_defs() -> Vec<Value> {
             "inputSchema":{"type":"object","properties":{"name":name,"guest_path":{"type":"string","description":"Absolute path inside the machine"},"host_path":{"type":"string"}},"required":["name","guest_path","host_path"]}}),
         json!({"name":"vm_agent_send","description":"Send a prompt to a herdr agent running INSIDE the machine. Never reaches agents on the host.",
             "inputSchema":{"type":"object","properties":{"machine":name,"agent":{"type":"string","description":"Agent name or id inside the machine"},"text":{"type":"string"}},"required":["machine","agent","text"]}}),
+        json!({"name":"ask_owner","description":"Ask the human owner a question or for a decision. Returns the item id (Q<n>) immediately; keep working. The answer is typed into your session as '[queue Q<n>] answer: accept | ignore | choose:N | respond:TEXT' when you are idle.",
+            "inputSchema":{"type":"object","properties":{
+                "title":{"type":"string","description":"One line"},
+                "body":{"type":"string","description":"Context the owner needs to decide"},
+                "options":{"type":"array","items":{"type":"string"},"maxItems":6,"description":"Choices; the owner answers choose:N (1-based)"},
+                "kind":{"type":"string","enum":["decision","review","approval","question","fyi"],"description":"Default: decision with options, else question"},
+                "priority":{"type":"string","enum":["high","normal"],"default":"normal"},
+                "agent":{"type":"string","description":"Your agent name; default from HERDR_AGENT or your pane"}
+            },"required":["title"]}}),
+        json!({"name":"queue_status","description":"Where a queue item stands: open, answered or relayed, with the answer.",
+            "inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Item id, for example Q7"}},"required":["id"]}}),
         json!({"name":"vm_agent_read","description":"Read recent terminal output of a herdr agent running INSIDE the machine.",
             "inputSchema":{"type":"object","properties":{"machine":name,"agent":{"type":"string"},"lines":{"type":"integer","minimum":1,"maximum":2000,"default":60}},"required":["machine","agent"]}}),
     ]
@@ -261,6 +273,13 @@ fn call_tool(name: &str, a: &Value) -> Result<Vec<Value>, String> {
         "machine_screenshot" => tool_screenshot(a),
         "machine_copy_in" => tool_copy_in(a),
         "machine_copy_out" => tool_copy_out(a),
+        "ask_owner" => tool_ask_owner(a),
+        "queue_status" => {
+            let id = s_arg(a, "id")?;
+            let q = crate::queue_cmd::store();
+            let e = q.get(id).ok_or_else(|| format!("no item {id}"))?;
+            Ok(vec![text(crate::queue_cmd::entry_json(&e).to_string())])
+        }
         "vm_agent_send" => {
             let (m, ag, t) = (ident(a, "machine")?, ident(a, "agent")?, s_arg(a, "text")?);
             let g = ["herdr", "agent", "prompt", "--", ag, t].map(String::from);
@@ -274,6 +293,37 @@ fn call_tool(name: &str, a: &Value) -> Result<Vec<Value>, String> {
         }
         _ => Err(format!("unknown tool: {name}")),
     }
+}
+
+fn tool_ask_owner(a: &Value) -> Result<Vec<Value>, String> {
+    let title = s_arg(a, "title")?.to_string();
+    let options: Vec<String> = match a.get("options") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => v
+            .as_array()
+            .ok_or("options must be an array of strings")?
+            .iter()
+            .map(|o| o.as_str().map(String::from).ok_or("options must be an array of strings"))
+            .collect::<Result<_, _>>()?,
+    };
+    let kind = match a.get("kind").and_then(Value::as_str).filter(|k| !k.is_empty()) {
+        Some(k) => k.to_string(),
+        None => if options.is_empty() { "question" } else { "decision" }.to_string(),
+    };
+    let n = hd_queue::NewItem {
+        kind,
+        title,
+        body: a.get("body").and_then(Value::as_str).unwrap_or_default().to_string(),
+        options,
+        priority: a.get("priority").and_then(Value::as_str).filter(|p| !p.is_empty()).unwrap_or("normal").to_string(),
+        ..Default::default()
+    };
+    if !["high", "normal"].contains(&n.priority.as_str()) {
+        return Err("priority must be high or normal".into());
+    }
+    let agent = a.get("agent").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let id = crate::queue_cmd::push(n, agent)?;
+    Ok(vec![text(json!({"id": id, "status": "open"}).to_string())])
 }
 
 fn tool_exec(a: &Value) -> Result<Vec<Value>, String> {

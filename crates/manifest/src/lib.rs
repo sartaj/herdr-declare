@@ -22,7 +22,7 @@ pub use pyfmt::{py_repr, py_str_repr};
 pub use raw::validate_raw;
 pub use schema::json_schema;
 pub use typed::{
-    read_manifest, AgentDecl, ApprovalPolicy, VmDecl, VmMoshi, VmProvision, VmSecrets, Job, KeyBinding, Manifest, Mode, PluginDecl, TierRules, World,
+    read_manifest, AgentDecl, ApprovalPolicy, VmDecl, VmMoshi, VmProvision, VmSecrets, Job, KeyBinding, Manifest, Mode, PluginDecl, QueueDecl, TierRules, World,
 };
 pub use vm::{MAX_MACOS_VMS, VM_DRIVERS};
 pub use yaml::{load_doc, load_str};

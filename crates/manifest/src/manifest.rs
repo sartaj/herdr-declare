@@ -41,7 +41,7 @@ pub const DEFAULT_EXTRA_TOOLS: [&str; 1] = ["ScheduleWakeup"];
 
 fn manifest_agent_keys() -> Vec<&'static str> {
     let mut v: Vec<&str> = AGENT_KEYS.iter().copied().filter(|k| *k != "name").collect();
-    v.extend(["every", "reports_to", "skills", "renamed_from", "merged_from", "subagents", "machine"]);
+    v.extend(["every", "reports_to", "skills", "renamed_from", "merged_from", "subagents", "machine", "start"]);
     v
 }
 
@@ -96,6 +96,53 @@ fn skill_md(root: &Path, name: &str, rel: &str) -> Option<std::path::PathBuf> {
     dirs.into_iter().map(|d| d.join("SKILL.md")).find(|p| p.is_file())
 }
 
+fn queue_errors(doc: &Node) -> Vec<String> {
+    let mut e = Vec::new();
+    let Some(q) = doc.get("queue").and_then(|q| q.as_map()) else { return e };
+    e.extend(unknown("queue", q, &["enabled", "path", "tab", "notify"]));
+    for k in ["enabled", "notify"] {
+        if q.get(&Key::s(k)).is_some_and(|v| !is_bool(v)) {
+            e.push(format!("queue: {k} must be true or false"));
+        }
+    }
+    if q.get(&Key::s("path")).is_some_and(|v| !s_nonempty(Some(v))) {
+        e.push("queue: path must be a non-empty string".into());
+    }
+    if let Some(t) = q.get(&Key::s("tab")) {
+        match t.as_map() {
+            None => e.push("queue: tab must be a map with workspace and name".into()),
+            Some(tm) => {
+                e.extend(unknown("queue tab", tm, &["workspace", "name"]));
+                for k in ["workspace", "name"] {
+                    if !s_nonempty(tm.get(&Key::s(k))) {
+                        e.push(format!("queue tab: {k} must be a non-empty string"));
+                    }
+                }
+            }
+        }
+    }
+    e
+}
+
+fn start_errors(nn: &str, spec: &Map_) -> Vec<String> {
+    let mut e = Vec::new();
+    let Some(s) = spec.get(&Key::s("start")) else { return e };
+    let Some(sm) = s.as_map() else { return vec![format!("agent {nn}: start must be a map")] };
+    e.extend(unknown(&format!("agent {nn} start"), sm, &["kind", "args", "prompt_file", "permission_mode"]));
+    for k in ["kind", "prompt_file", "permission_mode"] {
+        if sm.get(&Key::s(k)).is_some_and(|v| !s_nonempty(Some(v))) {
+            e.push(format!("agent {nn}: start {k} must be a non-empty string"));
+        }
+    }
+    if let Some(a) = sm.get(&Key::s("args")) {
+        let ok = a.as_seq().is_some_and(|s| s.iter().all(|x| x.as_str().is_some()));
+        if !ok {
+            e.push(format!("agent {nn}: start args must be a list of strings"));
+        }
+    }
+    e
+}
+
 fn new_key_errors(doc: &Node, root: &Path, agents: &Map_, skills: &Map_) -> Vec<String> {
     let mut e: Vec<String> = Vec::new();
     let empty: Map_ = IndexMap::new();
@@ -108,20 +155,31 @@ fn new_key_errors(doc: &Node, root: &Path, agents: &Map_, skills: &Map_) -> Vec<
             }
         }
     }
+    e.extend(queue_errors(doc));
     let mut subs: &Map_ = &empty;
     if let Some(s) = subs_n {
         match s.as_map() {
-            None => e.push("subagents must be a map of name to source path".into()),
+            None => e.push("subagents must be a map of name to source path (or {source: path})".into()),
             Some(m) => {
                 subs = m;
                 for (n, rel) in m {
                     let name_ok = n.as_str().is_some_and(|s| loop_name_re().is_match(s));
                     if !name_ok {
                         e.push(format!("subagent {}: name must be letters, digits, . _ -", n.repr()));
-                    } else if !matches!(&rel.kind, NodeKind::Str(r) if !r.trim().is_empty()) {
-                        e.push(format!("subagent {}: source path must be a non-empty string", n.py_str()));
-                    } else if !root.join(rel.as_str().unwrap()).is_file() {
-                        e.push(format!("subagent {}: {} not found", n.py_str(), rel.as_str().unwrap()));
+                    } else {
+                        let src = match &rel.kind {
+                            NodeKind::Map(_) => {
+                                let m = rel.as_map().unwrap();
+                                e.extend(unknown(&format!("subagent {}", n.py_str()), m, &["source"]));
+                                m.get(&Key::s("source"))
+                            }
+                            _ => Some(rel),
+                        };
+                        match src.and_then(|s| s.as_str()).filter(|r| !r.trim().is_empty()) {
+                            None => e.push(format!("subagent {}: source path must be a non-empty string", n.py_str())),
+                            Some(r) if !root.join(r).is_file() => e.push(format!("subagent {}: {r} not found", n.py_str())),
+                            Some(_) => {}
+                        }
                     }
                 }
             }
@@ -500,6 +558,7 @@ pub fn manifest_errors(doc: &Node, root: &Path) -> Vec<String> {
             continue;
         };
         e.extend(unknown(&format!("agent {nn}"), spec_m, &akeys));
+        e.extend(start_errors(&nn, spec_m));
         let rt = spec_m.get(&Key::s("reports_to"));
         if let Some(r) = rt {
             if !r.is_null() && r.as_str().is_none() {
@@ -849,7 +908,7 @@ fn try_manifest_to_raw(doc: &Node) -> Result<Map<String, Value>, Raises> {
                 to_obj(spec.as_map().ok_or(Raises)?)
             };
             let reports_to = spec.shift_remove("reports_to").unwrap_or(Value::Null);
-            for k in ["renamed_from", "merged_from", "subagents"] {
+            for k in ["renamed_from", "merged_from", "subagents", "start"] {
                 spec.shift_remove(k);
             }
             let skills = spec.shift_remove("skills").unwrap_or(Value::Null);
@@ -948,6 +1007,6 @@ pub fn has_new_keys(doc: &Node) -> bool {
         ["subagents", "approval_policies", "worlds", "plugin", "keys", "jobs", "queue", "channels", "brain", "plugins", "machines"];
     TOP.iter().any(|k| doc.get(k).is_some())
         || doc.get("agents").and_then(|a| a.as_map()).is_some_and(|m| {
-            m.values().any(|s| ["renamed_from", "merged_from", "subagents", "machine"].iter().any(|k| s.get(k).is_some()))
+            m.values().any(|s| ["renamed_from", "merged_from", "subagents", "machine", "start"].iter().any(|k| s.get(k).is_some()))
         })
 }

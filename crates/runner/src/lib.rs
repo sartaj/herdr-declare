@@ -6,6 +6,7 @@ mod dispatch;
 mod events;
 mod jobs;
 mod lock;
+mod queue;
 mod rlog;
 
 pub use config::RunnerConfig;
@@ -65,11 +66,16 @@ pub fn run(opts: RunnerOpts) -> anyhow::Result<()> {
         let (rc, log) = (rc.clone(), log.clone());
         std::thread::spawn(move || jobs::scheduler(rc, log, &STOP))
     };
+    let relay = {
+        let (rc, log, client) = (rc.clone(), log.clone(), sh.client.clone());
+        std::thread::spawn(move || queue::relay_loop(rc, log, client, &STOP))
+    };
     let mut ev = events::EventLoop::new(sh, &STOP, opts.backoff_min.unwrap_or(Duration::from_millis(500)));
     ev.run();
     log.msg("stopping");
     STOP.store(true, Ordering::Relaxed);
     let _ = jobs.join();
+    let _ = relay.join();
     log.msg("stopped");
     Ok(())
 }

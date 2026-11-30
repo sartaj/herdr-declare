@@ -9,6 +9,7 @@ mod machine_cmd;
 mod mcp;
 mod plugin_cmd;
 mod policy_cmd;
+mod queue_cmd;
 mod root;
 mod runner_cmd;
 mod wave2;
@@ -104,11 +105,14 @@ enum Cmd {
         #[command(subcommand)]
         kind: KeysKind,
     },
-    /// Approval queue
+    /// The owner queue: agents ask, the owner answers in a herdr tab
     Queue {
+        #[command(subcommand)]
+        sub: Option<queue_cmd::QueueCmd>,
+        /// Open the queue app in a popup
         #[arg(long)]
         popup: bool,
-        /// Push 5 sample items to the stub queue (development)
+        /// Push 5 sample items (development)
         #[arg(long)]
         seed: bool,
     },
@@ -288,7 +292,7 @@ fn main() -> ExitCode {
         Cmd::Open { world, worktree, dry, pick } => wave2::open(world, worktree, dry, pick),
         Cmd::Export { plugins } => wave2::export(plugins),
         Cmd::Keys { kind } => wave2::keys(kind_args(kind)),
-        Cmd::Queue { popup, seed } => wave2::queue(popup, seed),
+        Cmd::Queue { sub, popup, seed } => queue_cmd::run(sub, popup, seed),
         Cmd::Action { id } => wave2::action(&id),
         Cmd::Startup => wave2::startup(),
         Cmd::Doctor => plugin_cmd::doctor(),

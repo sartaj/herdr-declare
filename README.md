@@ -56,7 +56,55 @@ These optional keys under `runtime.globals` default to off or generic. Relative 
 | `label_prefix` | `com.herdr-declare` | Prefix of launchd labels for `jobs` that set no `label`. |
 | `merged_into` | `[]` | Extra branches besides `main` that count as merged when deciding whether a worktree has unmerged work. |
 
-Other defaults: agent worktrees start from `main` unless `defaults.agent.base` says otherwise; logs and markers live next to `runtime.globals.supervise_log`; `relay.employees_dir` defaults to `~/.config/herdr-declare/employees`. The keys `keepalive.coceo_names` and `keepalive.coceo_regex` name the lead agent that proposals and scheduled prompts go to, and `schedules.<id>.target` must be `co-ceo` (legacy spelling of "the lead").
+Other defaults: agent worktrees start from `main` unless `defaults.agent.base` says otherwise; logs and markers live next to `runtime.globals.supervise_log`; `relay.employees_dir` defaults to `~/.config/herdr-declare/employees`. The keys `keepalive.coceo_names` and `keepalive.coceo_regex` name the lead agent that proposals and scheduled prompts go to. `schedules.<id>.target` is `co-ceo` or `lead` (both mean that lead, else the agent with no `reports_to`) or the name of any declared agent; a schedule aimed at an agent that is not running is skipped with a log line.
+
+### Starting agents: `start`
+
+An agent can declare how apply starts its session when none is running, which is how a front (root) agent comes up without a hand-made tab:
+
+```yaml
+agents:
+  chief:
+    bucket: Ops                         # workspace label; a tab named after the agent is created in it
+    start:
+      kind: claude                      # a kind `herdr agent start` supports (default claude)
+      args: [--model, sonnet]           # extra arguments for the agent executable
+      permission_mode: acceptEdits      # claude only, passed as --permission-mode
+      prompt_file: .herdr-declared/prompts/chief.md   # sent as the first prompt once the agent is ready
+```
+
+Apply runs `herdr agent start` in the agent's worktree (or the repo root), only when herdr reports no live session by that name and a transport error is not mistaken for "not running". A tab already named for the agent that runs some other agent is left alone with a warning. If the agent comes up but is not ready (for example a trust dialog), it is left running and the first prompt is not sent.
+
+### Subagents
+
+`subagents` maps a name to a source file, either `name: path/to/name.md` or `name: {source: path/to/name.md}`. Apply links each one into the repo's `.claude/agents/`. An agent that lists `subagents: [name, ...]` also gets those links inside its own worktree; apply records the links it made and removes only those when a name is dropped or the agent is deleted. Unknown names are a validation error.
+
+## Queue
+
+The queue is where agents ask the owner for decisions, and where the owner answers them, inside herdr. It is an append-only JSONL log, so history is never rewritten.
+
+```yaml
+queue:
+  enabled: true                         # default true when the block exists
+  path: .herdr-declared/queue.jsonl     # default; HERDR_DECLARE_QUEUE overrides it
+  tab: {workspace: Ops, name: queue}    # apply creates this tab if missing and runs `queue tui` in it
+  notify: true                          # herdr notification for a new high priority item
+```
+
+Add the log to `.gitignore`. Agents run in worktrees, so give them the same file: set `queue.path` to an absolute path or export `HERDR_DECLARE_QUEUE`.
+
+```
+herdr-declare queue push --kind decision --title "Which list first?" --option "List A" --option "List B" --priority high
+herdr-declare queue list [--json] [--all]
+herdr-declare queue answer Q7 choose:2        # accept | ignore | choose:N | respond:TEXT
+herdr-declare queue status Q7
+herdr-declare queue tui
+```
+
+- `push` prints the item id (`Q7`) and returns at once. Kinds are `decision`, `review`, `approval`, `question` and `fyi`; up to six `--option`s; `--priority` is `high` or `normal`. The asking agent is `--agent`, else `HERDR_AGENT`, else the agent in the current pane (`HERDR_PANE_ID`).
+- `queue tui` is a full-pane app: `j`/`k` move, `a` accept, `x` ignore, `1` to `6` choose an option, `r` respond (type, Enter sends), `e` edit, space and `A` for batches, `?` help, `q` quit. High priority items sort first, and it reloads when the log changes.
+- An answer is relayed to the asking agent as `[queue Q7] answer: <action>`, typed into its session through herdr, only while that agent is idle or done. Otherwise the item stays pending and is retried. The runner does this when it is up; otherwise `queue tui` does. The delivery time is appended to the log as a `relay` event, and `queue status` shows it.
+- `herdr-declare mcp` has `ask_owner` (same fields as `push`, returns the id at once so the agent keeps working) and `queue_status`; see [docs/mcp.md](docs/mcp.md).
 
 ## Machines
 

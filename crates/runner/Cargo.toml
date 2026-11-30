@@ -7,6 +7,7 @@ edition = "2024"
 hd-manifest = { path = "../manifest" }
 hd-herdr = { path = "../herdr" }
 hd-plan = { path = "../plan" }
+hd-queue = { path = "../queue" }
 hd-policy = { path = "../policy" }
 serde_json = { workspace = true }
 anyhow = { workspace = true }

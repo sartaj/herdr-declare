@@ -422,8 +422,16 @@ fn validate_supervisor(raw: &Obj) -> Vec<String> {
             if !is_str_ne(s.get("prompt")) {
                 e.push(format!("schedule {sid}: prompt must be a non-empty string"));
             }
-            if !str_is(s.get("target"), "co-ceo") {
-                e.push(format!("schedule {sid}: target must be \"co-ceo\""));
+            let target_ok = match s.get("target") {
+                Some(Value::String(t)) => {
+                    t == "co-ceo"
+                        || t == "lead"
+                        || raw.get("agent").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x.get("name").and_then(Value::as_str) == Some(t.as_str())))
+                }
+                _ => false,
+            };
+            if !target_ok {
+                e.push(format!("schedule {sid}: target must be \"co-ceo\", \"lead\" or a declared agent name"));
             }
             if s.get("enabled").is_some_and(|v| !is_bool(v)) {
                 e.push(format!("schedule {sid}: enabled must be true or false"));

@@ -81,6 +81,60 @@ struct Agent {
     subagents: Option<Vec<String>>,
     /// A machine declared under `machines`: the agent runs in that VM's herdr.
     machine: Option<String>,
+    /// How apply starts this agent's session when none is running.
+    start: Option<StartDecl>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct StartDecl {
+    /// Agent kind for `herdr agent start` (default `claude`).
+    kind: Option<String>,
+    /// Extra arguments for the agent executable.
+    args: Option<Vec<String>>,
+    /// A file whose text is sent as the first prompt (relative to the repo).
+    prompt_file: Option<String>,
+    /// Passed as `--permission-mode` (claude only); falls back to the agent's `permission_mode`.
+    permission_mode: Option<String>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct QueueTab {
+    workspace: String,
+    name: String,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct QueueDeclSchema {
+    /// Default true when the block exists.
+    enabled: Option<bool>,
+    /// The JSONL log (default `.herdr-declared/queue.jsonl`).
+    path: Option<String>,
+    /// A herdr tab that runs `herdr-declare queue tui`, created by apply when missing.
+    tab: Option<QueueTab>,
+    /// Show a herdr notification for a new high-priority item.
+    notify: Option<bool>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(untagged)]
+#[allow(dead_code)]
+enum SubagentSrc {
+    Path(String),
+    Decl(SubagentDecl),
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct SubagentDecl {
+    /// Source file of `<name>.md`.
+    source: String,
 }
 
 #[derive(JsonSchema, Deserialize)]
@@ -311,7 +365,7 @@ struct Window {
 struct Schedule {
     /// `interval` or `slots`.
     kind: Option<String>,
-    /// Always `co-ceo`.
+    /// `co-ceo` or `lead` (the lead agent), or the name of a declared agent.
     target: Option<String>,
     prompt: Option<String>,
     days: Option<Vec<u8>>,
@@ -479,15 +533,15 @@ struct ManifestSchema {
     schedules: Option<Map<Schedule>>,
     keepalive: Option<Keepalive>,
     runtime: Runtime,
-    /// subagent name -> source path of `<name>.md`.
-    subagents: Option<Map<String>>,
+    /// subagent name -> source path of `<name>.md`, or `{source: path}`.
+    subagents: Option<Map<SubagentSrc>>,
     approval_policies: Option<Map<ApprovalPolicyDecl>>,
     worlds: Option<Map<WorldDecl>>,
     plugin: Option<PluginDecl>,
     /// action (`plan apply open-world queue talk ask-here`) -> key binding.
     keys: Option<Map<KeyDecl>>,
     jobs: Option<Map<JobDecl>>,
-    queue: Option<Map<Value>>,
+    queue: Option<QueueDeclSchema>,
     channels: Option<Map<Value>>,
     brain: Option<Map<Value>>,
     plugins: Option<Map<Value>>,
