@@ -37,12 +37,45 @@ pub struct SyncReport {
 }
 
 fn gopass_bin() -> String {
-    std::env::var("HERDR_DECLARE_GOPASS").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "gopass".into())
+    if let Some(v) = std::env::var("HERDR_DECLARE_GOPASS").ok().filter(|v| !v.is_empty()) {
+        return v;
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let p = std::path::Path::new(&home).join(".local/bin/gopass");
+        if p.is_file() {
+            return p.to_string_lossy().into_owned();
+        }
+    }
+    "gopass".into()
+}
+
+/// Keychain service that holds the host's gopass age passphrase, so gopass can run with no tty.
+/// Set once with: security add-generic-password -U -a "$USER" -s herdr-declare-gopass -w
+const KEYCHAIN_SERVICE: &str = "herdr-declare-gopass";
+
+fn host_age_password() -> Option<String> {
+    if std::env::var_os("GOPASS_AGE_PASSWORD").is_some() {
+        return None; // caller already provides it
+    }
+    let out = std::process::Command::new("/usr/bin/security")
+        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v = String::from_utf8(out.stdout).ok()?.trim_end_matches('\n').to_string();
+    (!v.is_empty()).then_some(v)
 }
 
 fn gopass(args: &[&str]) -> Result<Out> {
     let argv: Vec<String> = std::iter::once(gopass_bin()).chain(args.iter().map(|s| s.to_string())).collect();
-    proc::run(&Spec { argv: &argv, stdin: None, env: &[("GOPASS_NO_REMINDERS".into(), "1".into())], timeout: SHORT })
+    let mut env = vec![("GOPASS_NO_REMINDERS".to_string(), "1".to_string())];
+    if let Some(pw) = host_age_password() {
+        env.push(("GOPASS_AGE_PASSWORD".to_string(), pw));
+    }
+    proc::run(&Spec { argv: &argv, stdin: None, env: &env, timeout: SHORT })
 }
 
 fn gopass_ok(args: &[&str]) -> Result<Out> {
