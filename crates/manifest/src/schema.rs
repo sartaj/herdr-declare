@@ -151,6 +151,8 @@ struct Provision {
     herdr: Option<bool>,
     /// Homebrew casks, `brew install --cask` (for example `google-chrome`).
     casks: Option<Vec<String>>,
+    /// Install Homebrew (non-interactive; needs passwordless sudo) before the other steps, for a VM from a bare install.
+    homebrew: Option<bool>,
 }
 
 #[derive(JsonSchema, Deserialize)]
@@ -209,6 +211,8 @@ struct GuestDecl {
     claude_preseed: Option<bool>,
     /// A LaunchAgent that starts `tmux new-session -d -s herdr herdr` at login when it is not running.
     herdr_at_boot: Option<bool>,
+    /// Turn on auto-login for the admin account from the password in `<secrets.prefix>/admin-password` (kcpassword; the password is not changed). Needs `secrets`.
+    auto_login: Option<bool>,
     /// Privacy (TCC) grants written straight into the guest's TCC.db with sqlite3. Needs SIP off in the guest; skipped with a warning when it is on.
     tcc: Option<Vec<TccDecl>>,
     /// Chrome as a LaunchAgent with a persistent profile and a debugging port; Playwright MCP is registered against it.
@@ -281,6 +285,8 @@ struct MachineDecl {
     guest: Option<GuestDecl>,
     /// Named UI sequences driven from the host over VNC with OCR. Needs `display: vnc-hypervisor`.
     ui: Option<Map<UiSeqDecl>>,
+    /// Account to run guest commands as over ssh (the Mac's key) whenever `tart exec` has no guest agent, so a VM from a bare install can be set up before the agent is there.
+    ssh_user: Option<String>,
 }
 
 #[derive(JsonSchema, Deserialize)]
@@ -291,6 +297,8 @@ struct UiSeqDecl {
     run: Option<String>,
     /// Guest shell command: exit 0 means already done, skip the sequence.
     check: Option<String>,
+    /// Run on `machine up` right after boot, before `tart exec` works (a fresh install: no guest agent, no ssh yet). `check` and `open` need exec and are not usable then.
+    before_exec: Option<bool>,
     /// Each step is a map with one action and, for the text steps, optional `timeout`, `exact`, `nth`, `pick` and `not_text`. A `type_secret` must follow a `click_text` or a `wait_text` with `exact: true`.
     steps: Vec<UiStepDecl>,
 }

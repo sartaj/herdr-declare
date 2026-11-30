@@ -8,7 +8,7 @@ const ACTIONS: [&str; 11] = ["open", "wait_text", "click_text", "key", "type", "
 /// Modifier keys of a step, next to its one action.
 const MODIFIERS: [&str; 6] = ["timeout", "exact", "nth", "pick", "not_text", "into"];
 const TEXT_ACTS: [&str; 3] = ["wait_text", "click_text", "expect_text_any"];
-const SEQ_KEYS: [&str; 3] = ["run", "check", "steps"];
+const SEQ_KEYS: [&str; 4] = ["run", "check", "steps", "before_exec"];
 
 fn text(n: &Node) -> Option<&str> {
     n.as_str().filter(|s| !s.trim().is_empty() && !s.contains('\0'))
@@ -188,6 +188,13 @@ pub fn parse(wh: &str, n: &Node, secrets_names: Option<&[String]>) -> (Vec<Seque
                 }
             },
         };
+        let before_exec = match sm.get(&Key::s("before_exec")) {
+            None => false,
+            Some(b) => b.as_bool().unwrap_or_else(|| {
+                e.push(format!("{ws}: before_exec must be true or false"));
+                false
+            }),
+        };
         let mut steps = Vec::new();
         match sm.get(&Key::s("steps")).and_then(|s| s.as_seq()) {
             Some(items) if !items.is_empty() => {
@@ -231,7 +238,7 @@ pub fn parse(wh: &str, n: &Node, secrets_names: Option<&[String]>) -> (Vec<Seque
                 _ => {}
             }
         }
-        out.push(Sequence { name, run, check, steps });
+        out.push(Sequence { name, run, check, before_exec, steps });
     }
     (out, e)
 }

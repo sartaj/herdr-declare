@@ -11,11 +11,11 @@ use crate::raw::loop_name_re;
 type Map_ = IndexMap<Key, Node>;
 
 pub const VM_DRIVERS: [&str; 1] = ["tart"];
-pub const VM_KEYS: [&str; 14] =
-    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi", "guest", "ui"];
-const PROVISION_KEYS: [&str; 5] = ["brew", "npm", "run", "herdr", "casks"];
-const GUEST_KEYS: [&str; 9] =
-    ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot", "tcc", "browser"];
+pub const VM_KEYS: [&str; 15] =
+    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi", "guest", "ui", "ssh_user"];
+const PROVISION_KEYS: [&str; 6] = ["brew", "npm", "run", "herdr", "casks", "homebrew"];
+const GUEST_KEYS: [&str; 10] =
+    ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot", "tcc", "browser", "auto_login"];
 const BROWSER_KEYS: [&str; 4] = ["app", "profile", "cdp_port", "logins"];
 const LOGIN_KEYS: [&str; 3] = ["site", "user", "password"];
 const TCC_KEYS: [&str; 3] = ["client", "services", "target"];
@@ -242,6 +242,13 @@ fn guest_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>)
             e.push(format!("{wg} admin_password: rotate needs a secrets block (the new password is kept in gopass under <prefix>/admin-password)"));
         }
     }
+    if let Some(a) = m.get(&Key::s("auto_login")) {
+        if a.as_bool().is_none() {
+            e.push(format!("{wg} auto_login must be true or false"));
+        } else if !has_secrets {
+            e.push(format!("{wg} auto_login needs a secrets block (the account password is read from <prefix>/admin-password)"));
+        }
+    }
     if let Some(a) = m.get(&Key::s("ssh")) {
         if a.as_str() != Some("key_only") {
             e.push(format!("{wg} ssh must be key_only"));
@@ -383,6 +390,9 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
                         }
                     }
                 }
+                if pm.get(&Key::s("homebrew")).is_some_and(|h| h.as_bool().is_none()) {
+                    e.push(format!("{wh}: provision homebrew must be true or false"));
+                }
                 if let Some(h) = pm.get(&Key::s("herdr")) {
                     if h.as_bool().is_none() {
                         e.push(format!("{wh}: provision herdr must be true or false"));
@@ -399,6 +409,11 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
     }
     if let Some(g) = m.get(&Key::s("guest")) {
         guest_errors(&wh, g, m.get(&Key::s("secrets")), e);
+    }
+    if let Some(u) = m.get(&Key::s("ssh_user")) {
+        if !u.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 96 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '@')) {
+            e.push(format!("{wh}: ssh_user must be an account name, or account@host (letters, digits, . _ - and one @)"));
+        }
     }
     if let Some(u) = m.get(&Key::s("ui")) {
         let names: Option<Vec<String>> = m

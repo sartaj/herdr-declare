@@ -454,6 +454,7 @@ impl<'a> Declare<'a> {
             screensharing_off: g.screensharing_off,
             claude_preseed: g.claude_preseed,
             herdr_at_boot: g.herdr_at_boot,
+            auto_login: g.auto_login,
             browser: g.browser.as_ref().map(|b| hmc::guest::BrowserSpec { app: b.app.clone(), profile: b.profile.clone(), cdp_port: b.cdp_port, logins: b.logins.clone() }),
             tcc: g.tcc.iter().map(|t| (t.client.clone(), t.services.clone(), t.target.clone())).collect(),
             dirs: m.dirs.keys().cloned().collect(),
@@ -467,6 +468,7 @@ impl<'a> Declare<'a> {
             run: m.provision.run.clone(),
             herdr: m.provision.herdr,
             casks: m.provision.casks.clone(),
+            homebrew: m.provision.homebrew,
             secrets: m.secrets.is_some(),
             moshi: m.moshi.is_some(),
         }

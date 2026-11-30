@@ -108,6 +108,8 @@ pub struct VmProvision {
     pub herdr: bool,
     /// Homebrew casks (`brew install --cask`).
     pub casks: Vec<String>,
+    /// Install Homebrew first (a bare install has none), before the brew, cask and npm steps.
+    pub homebrew: bool,
 }
 
 /// One `guest.tcc` entry: privacy grants for a client (bundle id or absolute path).
@@ -144,6 +146,8 @@ pub struct VmGuest {
     pub screensharing_off: bool,
     pub claude_preseed: bool,
     pub herdr_at_boot: bool,
+    /// `auto_login: true`: /etc/kcpassword and autoLoginUser from the password in `<prefix>/admin-password`.
+    pub auto_login: bool,
     pub tcc: Vec<VmTcc>,
     pub browser: Option<VmBrowser>,
 }
@@ -193,6 +197,8 @@ pub struct VmDecl {
     pub guest: Option<VmGuest>,
     /// Named UI sequences, in manifest order (needs `display: vnc-hypervisor`).
     pub ui: Vec<hd_machine::ui::Sequence>,
+    /// Account to run guest commands as over ssh (key from the Mac) while `tart exec` has no guest agent.
+    pub ssh_user: Option<String>,
     pub android_host_emulator: bool,
 }
 
@@ -391,6 +397,7 @@ impl Manifest {
                         run: strs(p.and_then(|p| p.get("run"))),
                         herdr: p.and_then(|p| p.get("herdr")).and_then(|b| b.as_bool()).unwrap_or(false),
                         casks: strs(p.and_then(|p| p.get("casks"))),
+                        homebrew: p.and_then(|p| p.get("homebrew")).and_then(|b| b.as_bool()).unwrap_or(false),
                     },
                     secrets: s.get("secrets").filter(|x| x.is_map()).map(|x| VmSecrets {
                         provider: opt_str(x.get("provider")).unwrap_or_else(|| "gopass".into()),
@@ -416,6 +423,7 @@ impl Manifest {
                         screensharing_off: opt_str(x.get("screensharing")).as_deref() == Some("off") || x.get("screensharing").and_then(|b| b.as_bool()) == Some(false),
                         claude_preseed: x.get("claude_preseed").and_then(|b| b.as_bool()).unwrap_or(false),
                         herdr_at_boot: x.get("herdr_at_boot").and_then(|b| b.as_bool()).unwrap_or(false),
+                        auto_login: x.get("auto_login").and_then(|b| b.as_bool()).unwrap_or(false),
                         browser: x.get("browser").filter(|b| b.is_map()).map(|b| VmBrowser {
                             app: opt_str(b.get("app")).unwrap_or_default(),
                             profile: opt_str(b.get("profile")).unwrap_or_else(|| "~/.herdr-vm/chrome-profile".into()),
@@ -430,6 +438,7 @@ impl Manifest {
                     }),
                     // validated on load; the same parser, with the declared secret names, so no step is dropped
                     ui: s.get("ui").map(|u| crate::ui::parse("", u, s.get("secrets").filter(|x| x.is_map()).map(|x| strs(x.get("names"))).as_deref()).0).unwrap_or_default(),
+                    ssh_user: opt_str(s.get("ssh_user")),
                     android_host_emulator: s.get("android").and_then(|a| a.get("emulator")).and_then(|e| e.as_str()) == Some("host"),
                     name,
                 }
