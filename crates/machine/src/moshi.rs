@@ -54,6 +54,11 @@ secret="$1"; hooks="$2"; hostaccess="$3"; name="$4"; fallback="$5"
 command -v moshi-hook >/dev/null || { echo "moshi-hook is not installed in the guest" >&2; exit 4; }
 command -v mosh-server >/dev/null || { echo "mosh-server is not installed in the guest" >&2; exit 4; }
 
+# mosh starts `mosh-server` over a non-interactive ssh command: zsh reads ~/.zshenv for those, so brew's bin goes there
+bin="$(brew --prefix 2>/dev/null || echo /opt/homebrew)/bin"
+grep -qF "$bin" "$HOME/.zshenv" 2>/dev/null || printf '%s\n' "export PATH=\"$bin:\$PATH\"" >> "$HOME/.zshenv"
+echo "path: $bin on the PATH of non-interactive ssh (mosh-server)"
+
 fw=/usr/libexec/ApplicationFirewall/socketfilterfw
 if "$fw" --getglobalstate 2>/dev/null | grep -qi 'enabled'; then
   ms="$(readlink -f "$(command -v mosh-server)")"
@@ -87,7 +92,11 @@ fi
 moshi-hook install --target "$hooks" </dev/null >/dev/null
 echo "hooks: installed for $hooks"
 
-if moshi-hook service status </dev/null 2>&1 | grep -qiE 'state = running|active|running'; then
+# a brew-installed moshi-hook refuses `service install` and wants brew services; restart starts it when stopped
+if brew list --formula moshi-hook >/dev/null 2>&1; then
+  brew services restart moshi-hook </dev/null >/dev/null 2>&1 || { brew services restart moshi-hook </dev/null 2>&1 | tail -n 3 >&2; exit 14; }
+  echo "service: brew service running"
+elif moshi-hook service status </dev/null 2>&1 | grep -qi 'running'; then
   moshi-hook service restart </dev/null >/dev/null
   echo "service: restarted"
 else
