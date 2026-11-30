@@ -38,6 +38,13 @@ pub enum MachineKind {
         #[arg(long)]
         force: bool,
     },
+    /// Answer a pending `ask` step (for example a 2FA code): writes the value where the waiting sequence reads it
+    Answer {
+        name: String,
+        var: String,
+        /// The value; read from stdin (hidden on a terminal) when omitted
+        value: Option<String>,
+    },
     /// PNG of the guest screen (the VNC display when the machine has one): bytes on stdout, or -o FILE
     Screenshot {
         name: String,
@@ -443,6 +450,25 @@ pub fn machine(kind: MachineKind) -> ExitCode {
                 return Err(format!("machine {name} is not running (machine up {name})"));
             }
             run_ui_seq(&c, seq, force)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        MachineKind::Answer { name, var, value } => {
+            let c = ctx(&name)?;
+            let asks = c.decl.ui.iter().flat_map(|q| q.steps.iter()).any(|st| matches!(st, hmc::ui::Step::Ask { into, .. } if *into == var));
+            if !asks {
+                return Err(format!("machine {name} has no ui step that asks into {var}"));
+            }
+            let v = match value {
+                Some(v) => v,
+                None if std::io::stdin().is_terminal() => hmc::ui::read_hidden(&format!("value for {var}")).map_err(|e| e.to_string())?,
+                None => {
+                    let mut b = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut b).map_err(|e| e.to_string())?;
+                    b.trim_end_matches(['\r', '\n']).to_string()
+                }
+            };
+            hmc::ui::write_answer(&c.drv, &name, &var, &v).map_err(|e| e.to_string())?;
+            println!("{name}: answer for {var} saved (read once, then deleted)");
             Ok(ExitCode::SUCCESS)
         }
         MachineKind::Ssh { name } => {
