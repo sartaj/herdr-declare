@@ -30,6 +30,8 @@ impl Tart {
 
     /// While `tart exec` has no guest agent to talk to (a fresh install), run guest commands over ssh as `user`
     /// with the Mac's own key. Once the agent answers, `tart exec` is used as before.
+    /// `user` or `user@host`: with a host (an mDNS name such as `admins-Virtual-Machine.local`) ssh goes there, for
+    /// bridged guests whose address `tart ip` cannot find; without one, to the address `tart ip` gives.
     pub fn with_ssh_user(mut self, user: Option<String>) -> Self {
         self.ssh_user = user;
         self
@@ -49,7 +51,10 @@ impl Tart {
     }
 
     fn ssh_argv(&self, vm: &str, user: &str, argv: &[String]) -> Result<Vec<String>> {
-        let ip = self.ip(vm)?;
+        let (user, ip) = match user.split_once('@') {
+            Some((u, h)) => (u, h.to_string()),
+            None => (user, self.ip(vm)?),
+        };
         let quoted: Vec<String> = argv.iter().map(|a| format!("'{}'", a.replace('\'', "'\\''"))).collect();
         let mut a: Vec<String> = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10"]
             .map(String::from)

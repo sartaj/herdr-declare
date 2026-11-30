@@ -411,8 +411,8 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
         guest_errors(&wh, g, m.get(&Key::s("secrets")), e);
     }
     if let Some(u) = m.get(&Key::s("ssh_user")) {
-        if !u.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')) {
-            e.push(format!("{wh}: ssh_user must be an account name (letters, digits, . _ -)"));
+        if !u.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 96 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '@')) {
+            e.push(format!("{wh}: ssh_user must be an account name, or account@host (letters, digits, . _ - and one @)"));
         }
     }
     if let Some(u) = m.get(&Key::s("ui")) {
