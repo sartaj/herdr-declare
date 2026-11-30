@@ -1,0 +1,318 @@
+//! The `guest:` block of a declared VM: settings applied inside the guest after provision. Each is an idempotent
+//! stage with its own record in state.json (`guest.<stage>`), so a stage runs once per declared value and a
+//! changed value runs it again. Order matters and is fixed: hostname, ssh, screensharing, claude_preseed,
+//! herdr_at_boot, then the admin password last, so key-only ssh is in place before the password changes and we
+//! never lock ourselves out (`tart exec` stays the control path whatever happens to ssh).
+//!
+//! The admin password is made on the Mac, kept in the Mac's gopass, and goes into the guest on stdin only:
+//! never argv, never a log, never state.json.
+use std::io::Read;
+
+use serde_json::{json, Value};
+
+use crate::secrets::{guest_check, guest_sh, put_secret};
+use crate::{expand_home, Driver, Error, Result};
+
+/// Where the guest mounts a shared dir.
+const SHARE_ROOT: &str = "/Volumes/My Shared Files";
+/// The account the image ships with, and the one that auto-logs-in.
+const ADMIN: &str = "admin";
+const DEFAULT_PUBKEY: &str = "~/.ssh/id_ed25519.pub";
+
+#[derive(Clone, Debug, Default)]
+pub struct GuestSpec {
+    pub machine: String,
+    /// The secrets sub-store mount; the rotated password goes to `<prefix>/admin-password`.
+    pub prefix: Option<String>,
+    pub hostname: Option<String>,
+    pub admin_password_rotate: bool,
+    pub ssh_key_only: bool,
+    pub ssh_pubkey: Option<String>,
+    pub screensharing_off: bool,
+    pub claude_preseed: bool,
+    pub herdr_at_boot: bool,
+    /// Names of the declared shared dirs.
+    pub dirs: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Hostname,
+    Ssh,
+    Screensharing,
+    ClaudePreseed,
+    HerdrAtBoot,
+    AdminPassword,
+}
+
+impl Stage {
+    pub fn id(self) -> &'static str {
+        match self {
+            Stage::Hostname => "hostname",
+            Stage::Ssh => "ssh",
+            Stage::Screensharing => "screensharing",
+            Stage::ClaudePreseed => "claude_preseed",
+            Stage::HerdrAtBoot => "herdr_at_boot",
+            Stage::AdminPassword => "admin_password",
+        }
+    }
+}
+
+impl GuestSpec {
+    /// The declared stages in run order, with the value each is recorded under and a plan label.
+    pub fn stages(&self) -> Vec<(Stage, Value, String)> {
+        let mut v = Vec::new();
+        if let Some(h) = &self.hostname {
+            v.push((Stage::Hostname, json!(h), format!("hostname {h}")));
+        }
+        if self.ssh_key_only {
+            let k = self.ssh_pubkey.clone().unwrap_or_else(|| DEFAULT_PUBKEY.into());
+            v.push((Stage::Ssh, json!(k), format!("ssh key-only (install {k}, no password logins)")));
+        }
+        if self.screensharing_off {
+            v.push((Stage::Screensharing, json!("off"), "screensharing off".into()));
+        }
+        if self.claude_preseed {
+            v.push((Stage::ClaudePreseed, json!(true), "claude pre-seed (onboarding done, work dirs trusted)".into()));
+        }
+        if self.herdr_at_boot {
+            v.push((Stage::HerdrAtBoot, json!(true), "herdr at boot (LaunchAgent, tmux session herdr)".into()));
+        }
+        if self.admin_password_rotate {
+            v.push((Stage::AdminPassword, json!("rotate"), "admin password rotate (gopass, auto-login kept)".into()));
+        }
+        v
+    }
+
+    /// Stages not yet recorded for this declared value.
+    pub fn pending(&self, rec: Option<&Value>) -> Vec<(Stage, Value, String)> {
+        self.stages().into_iter().filter(|(s, val, _)| !stage_done(rec, *s, val)).collect()
+    }
+}
+
+pub fn stage_done(rec: Option<&Value>, s: Stage, want: &Value) -> bool {
+    rec.and_then(|r| r.get("guest")).and_then(|g| g.get(s.id())).and_then(|r| r.get("value")) == Some(want)
+}
+
+/// What state.json records when a stage completes (`guest.<stage>`): the declared value and when. Never a secret.
+pub fn record(value: &Value, now_iso: &str) -> Value {
+    json!({"value": value, "done_at": now_iso})
+}
+
+/// Run one stage in the guest. Err stops the run so later stages (the password rotation above all) never run
+/// after an earlier one failed.
+pub fn run_stage(d: &dyn Driver, vm: &str, spec: &GuestSpec, stage: Stage) -> Result<Vec<String>> {
+    match stage {
+        Stage::Hostname => hostname(d, vm, spec),
+        Stage::Ssh => ssh(d, vm, spec),
+        Stage::Screensharing => run_script(d, vm, SCREENSHARING, &[], None, "screensharing"),
+        Stage::ClaudePreseed => claude_preseed(d, vm, spec),
+        Stage::HerdrAtBoot => run_script(d, vm, HERDR_AT_BOOT, &[], None, "herdr at boot"),
+        Stage::AdminPassword => admin_password(d, vm, spec),
+    }
+}
+
+fn run_script(d: &dyn Driver, vm: &str, script: &str, args: &[&str], stdin: Option<&[u8]>, what: &str) -> Result<Vec<String>> {
+    let o = guest_check(guest_sh(d, vm, script, args, stdin)?, &format!("guest {what}"))?;
+    Ok(o.out_str().lines().map(String::from).collect())
+}
+
+const HEAD: &str = "set -e\numask 077\nexport PATH=/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH\n";
+
+fn hostname(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
+    let h = spec.hostname.as_deref().unwrap_or_default();
+    let script = format!(
+        r#"{HEAD}n="$1"
+for k in LocalHostName HostName ComputerName; do
+  if [ "$(scutil --get $k 2>/dev/null || true)" = "$n" ]; then echo "$k already $n"; else sudo -n scutil --set $k "$n"; echo "$k set to $n"; fi
+done
+"#
+    );
+    run_script(d, vm, &script, &[h], None, "hostname")
+}
+
+fn ssh(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
+    let path = expand_home(spec.ssh_pubkey.as_deref().unwrap_or(DEFAULT_PUBKEY));
+    let key = std::fs::read_to_string(&path).map_err(|e| Error::msg(format!("cannot read the public key {}: {e}", path.display())))?;
+    let key = key.trim();
+    let ok = key.lines().count() == 1 && ["ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-", "sk-ssh-ed25519@", "sk-ecdsa-sha2-"].iter().any(|p| key.starts_with(p));
+    if !ok {
+        return Err(Error::msg(format!("{} is not a single OpenSSH public key line", path.display())));
+    }
+    // The key goes in first and is checked to be there; only then are password logins turned off, and sshd -t
+    // vets the drop-in (it is removed again when the config does not parse). sshd on macOS is socket-activated,
+    // so every new connection reads the new config: no reload needed, open sessions are untouched.
+    let script = format!(
+        r#"{HEAD}IFS= read -r key
+mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
+f="$HOME/.ssh/authorized_keys"
+touch "$f"; chmod 600 "$f"
+grep -qxF "$key" "$f" || printf '%s\n' "$key" >> "$f"
+grep -qxF "$key" "$f" || {{ echo "the key did not land in authorized_keys" >&2; exit 5; }}
+echo "authorized_keys: key present"
+conf=/etc/ssh/sshd_config.d/100-herdr-declare.conf
+want=$'PasswordAuthentication no\nKbdInteractiveAuthentication no\n'
+if [ "$(sudo -n cat "$conf" 2>/dev/null || true)" = "${{want%$'\n'}}" ]; then
+  echo "sshd: key-only drop-in already in place"
+else
+  printf '%s' "$want" | sudo -n tee "$conf" >/dev/null
+  if ! sudo -n /usr/sbin/sshd -t 2>/dev/null; then sudo -n rm -f "$conf"; echo "sshd rejected the drop-in, removed it" >&2; exit 6; fi
+  echo "sshd: password and keyboard-interactive logins off (new connections)"
+fi
+"#
+    );
+    run_script(d, vm, &script, &[], Some(format!("{key}\n").as_bytes()), "ssh")
+}
+
+const SCREENSHARING: &str = r#"set -e
+sudo -n launchctl disable system/com.apple.screensharing
+sudo -n launchctl bootout system/com.apple.screensharing 2>/dev/null || true
+if launchctl print-disabled system 2>/dev/null | grep -q '"com.apple.screensharing" => \(disabled\|true\)'; then
+  echo "screensharing: disabled"
+else
+  echo "screensharing still enabled" >&2; exit 7
+fi
+"#;
+
+const HERDR_AT_BOOT: &str = r#"set -e
+umask 022
+export PATH=/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH
+command -v tmux >/dev/null || { echo "tmux is not installed in the guest (add it to provision brew)" >&2; exit 4; }
+command -v herdr >/dev/null || { echo "herdr is not installed in the guest (provision herdr: true)" >&2; exit 4; }
+label=io.github.herdr-declare.herdr
+plist="$HOME/Library/LaunchAgents/$label.plist"
+mkdir -p "$HOME/Library/LaunchAgents"
+cat > "$plist.new" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>-lc</string>
+    <string>export PATH=/opt/homebrew/bin:/usr/local/bin:\$HOME/.local/bin:\$PATH; pgrep -x herdr >/dev/null || tmux has-session -t herdr 2>/dev/null || tmux new-session -d -s herdr herdr</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+EOF
+plutil -lint "$plist.new" >/dev/null
+if cmp -s "$plist.new" "$plist"; then rm -f "$plist.new"; echo "LaunchAgent: already in place"; else mv "$plist.new" "$plist"; echo "LaunchAgent: written"; fi
+uid="$(id -u)"
+if launchctl print "gui/$uid" >/dev/null 2>&1; then
+  launchctl print "gui/$uid/$label" >/dev/null 2>&1 || launchctl bootstrap "gui/$uid" "$plist"
+  echo "LaunchAgent: loaded in the login session"
+else
+  echo "LaunchAgent: no login session yet, it loads at the next login"
+fi
+"#;
+
+/// Guest: print the shared dirs and the git repos one level below them. Args: dir names.
+const LIST_DIRS: &str = r#"for n in "$@"; do
+  b="/Volumes/My Shared Files/$n"
+  [ -d "$b" ] || continue
+  echo "$b"
+  for d in "$b"/*/; do [ -e "${d}.git" ] && echo "${d%/}"; done
+done
+exit 0
+"#;
+
+/// `existing` (the guest's ~/.claude.json, or empty) with onboarding done and `trusted` dirs accepted. Other
+/// keys stay as they were; an existing theme is kept.
+pub fn merge_claude_json(existing: &str, trusted: &[String]) -> Result<String> {
+    let mut v: Value = if existing.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(existing).map_err(|e| Error::msg(format!("the guest's ~/.claude.json is not valid JSON ({e}), left alone")))?
+    };
+    let Some(o) = v.as_object_mut() else { return Err(Error::msg("the guest's ~/.claude.json is not a JSON object, left alone")) };
+    o.insert("hasCompletedOnboarding".into(), json!(true));
+    o.entry("theme").or_insert(json!("dark"));
+    let projects = o.entry("projects").or_insert_with(|| json!({}));
+    let Some(p) = projects.as_object_mut() else { return Err(Error::msg("the guest's ~/.claude.json has a projects key that is not an object, left alone")) };
+    for t in trusted {
+        let e = p.entry(t.clone()).or_insert_with(|| json!({}));
+        if let Some(eo) = e.as_object_mut() {
+            eo.insert("hasTrustDialogAccepted".into(), json!(true));
+        }
+    }
+    serde_json::to_string_pretty(&v).map(|s| s + "\n").map_err(|e| Error::msg(e.to_string()))
+}
+
+fn claude_preseed(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
+    let names: Vec<&str> = spec.dirs.iter().map(String::as_str).collect();
+    let listed = guest_check(guest_sh(d, vm, LIST_DIRS, &names, None)?, "guest list work dirs")?;
+    let trusted: Vec<String> = listed.out_str().lines().filter(|l| l.starts_with(SHARE_ROOT)).map(String::from).collect();
+    let cur = guest_sh(d, vm, "cat \"$HOME/.claude.json\" 2>/dev/null; exit 0", &[], None)?;
+    let merged = merge_claude_json(&cur.out_str(), &trusted)?;
+    let w = "set -e\numask 077\ncat > \"$HOME/.claude.json.new\"\nmv \"$HOME/.claude.json.new\" \"$HOME/.claude.json\"\n";
+    guest_check(guest_sh(d, vm, w, &[], Some(merged.as_bytes()))?, "guest write ~/.claude.json")?;
+    Ok(vec![format!("~/.claude.json: onboarding done, {} dirs trusted", trusted.len())])
+}
+
+/// The standard macOS /etc/kcpassword obfuscation of an auto-login password: the bytes, a terminating zero,
+/// zero padding to a multiple of 12, all XORed with the fixed key (cycling).
+pub fn kcpassword(pw: &str) -> Vec<u8> {
+    const KEY: [u8; 11] = [0x7D, 0x89, 0x52, 0x23, 0xD2, 0xBC, 0xDD, 0xEA, 0xA3, 0xB9, 0x1F];
+    let mut b = pw.as_bytes().to_vec();
+    b.push(0);
+    while b.len() % 12 != 0 {
+        b.push(0);
+    }
+    b.iter().enumerate().map(|(i, x)| x ^ KEY[i % KEY.len()]).collect()
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// 24 letters and digits from the OS random source (rejection sampling, no modulo bias).
+pub fn random_password() -> Result<String> {
+    const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let mut f = std::fs::File::open("/dev/urandom").map_err(|e| Error::msg(format!("cannot open /dev/urandom: {e}")))?;
+    let limit = 256 - 256 % A.len();
+    let mut out = String::new();
+    let mut buf = [0u8; 64];
+    while out.len() < 24 {
+        f.read_exact(&mut buf).map_err(|e| Error::msg(format!("cannot read /dev/urandom: {e}")))?;
+        for &b in &buf {
+            if (b as usize) < limit && out.len() < 24 {
+                out.push(A[b as usize % A.len()] as char);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Guest: stdin is the new password, then the kcpassword bytes as hex. The password is read from stdin into a
+/// shell variable and handed to sysadminctl on its stdin (`-newPassword -`), never argv.
+const ADMIN_PASSWORD: &str = r#"set -e
+umask 077
+IFS= read -r pw; IFS= read -r kc
+[ -n "$pw" ] && [ -n "$kc" ] || { echo "no password on stdin" >&2; exit 4; }
+printf '%s\n' "$pw" | sudo -n sysadminctl -resetPasswordFor "$1" -newPassword - >/dev/null 2>"${TMPDIR:-/tmp}/hd-sysadminctl.err" || { tail -n 3 "${TMPDIR:-/tmp}/hd-sysadminctl.err" | sed "s/$pw/***/g" >&2; rm -f "${TMPDIR:-/tmp}/hd-sysadminctl.err"; exit 8; }
+rm -f "${TMPDIR:-/tmp}/hd-sysadminctl.err"
+unset pw
+printf '%s' "$kc" | xxd -r -p | sudo -n tee /etc/kcpassword >/dev/null
+sudo -n chown root:wheel /etc/kcpassword
+sudo -n chmod 600 /etc/kcpassword
+sudo -n defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser "$1"
+echo "password rotated; /etc/kcpassword rewritten, auto-login stays on for $1"
+"#;
+
+fn admin_password(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
+    let prefix = spec.prefix.as_deref().ok_or_else(|| Error::msg("admin_password: rotate needs a secrets block"))?;
+    let pw = random_password()?;
+    // Kept on the Mac first and read back: whatever happens next, the stored password is the newest one made.
+    crate::secrets::ensure_substore(prefix)?;
+    put_secret(&format!("{prefix}/admin-password"), &pw)?;
+    let mut input = format!("{pw}\n{}\n", hex(&kcpassword(&pw))).into_bytes();
+    let o = guest_sh(d, vm, ADMIN_PASSWORD, &[ADMIN], Some(&input))?;
+    input.fill(0);
+    let o = guest_check(o, "guest admin password")?;
+    let mut lines: Vec<String> = o.out_str().lines().map(String::from).collect();
+    lines.push(format!("the password is in gopass at {prefix}/admin-password"));
+    Ok(lines)
+}

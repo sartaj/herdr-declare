@@ -75,12 +75,16 @@ fn host_age_password() -> Option<String> {
 }
 
 fn gopass(args: &[&str]) -> Result<Out> {
+    gopass_in(args, None)
+}
+
+fn gopass_in(args: &[&str], stdin: Option<&[u8]>) -> Result<Out> {
     let argv: Vec<String> = std::iter::once(gopass_bin()).chain(args.iter().map(|s| s.to_string())).collect();
     let mut env = vec![("GOPASS_NO_REMINDERS".to_string(), "1".to_string())];
     if let Some(pw) = host_age_password() {
         env.push(("GOPASS_AGE_PASSWORD".to_string(), pw));
     }
-    proc::run(&Spec { argv: &argv, stdin: None, env: &env, timeout: SHORT })
+    proc::run(&Spec { argv: &argv, stdin, env: &env, timeout: SHORT })
 }
 
 fn gopass_ok(args: &[&str]) -> Result<Out> {
@@ -93,6 +97,22 @@ fn gopass_ok(args: &[&str]) -> Result<Out> {
         let t: Vec<&str> = e.trim().lines().collect();
         Err(Error::Cmd { what: format!("gopass {}", args.first().unwrap_or(&"")), code: o.code, detail: t[t.len().saturating_sub(4)..].join(" | ") })
     }
+}
+
+/// Store `value` at `path` (inside a sub-store mount) in the Mac's gopass, replacing any old value. The value
+/// goes in on stdin, never argv, and is read back to confirm it was stored.
+pub fn put_secret(path: &str, value: &str) -> Result<()> {
+    let o = gopass_in(&["insert", "--force", path], Some(value.as_bytes()))?;
+    if !o.ok() {
+        let e = o.err_str();
+        let t: Vec<&str> = e.trim().lines().collect();
+        return Err(Error::Cmd { what: "gopass insert".into(), code: o.code, detail: t[t.len().saturating_sub(4)..].join(" | ") });
+    }
+    let back = gopass_ok(&["show", "--password", path])?;
+    if back.out_str().trim_end_matches('\n') != value {
+        return Err(Error::msg(format!("gopass did not keep {path} (read back differs)")));
+    }
+    Ok(())
 }
 
 fn is_age_key(s: &str) -> bool {
