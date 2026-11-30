@@ -1,0 +1,101 @@
+# A minimal herdr-declare manifest: a lead and one employee, one session loop, one skill and an approval policy.
+# Try it from this directory (or pass --root examples/minimal):
+#   herdr-declare validate
+#   herdr-declare plan
+version: 1
+
+workspace:
+  name: demo
+
+defaults:
+  launch:
+    model: sonnet
+    permission_mode: dontAsk
+  agent:
+    base: main                                     # branch each agent worktree starts from
+    state_file: '{employees_dir}/{name}/state.md'  # where an agent writes its status line
+
+# Roster. An agent with no reports_to is the lead (hand driven, not launched by herdr-declare).
+agents:
+  lead:
+    skills: [review]
+  builder:
+    reports_to: lead
+    enabled: true
+    approvals: all
+    agent_type: general-purpose
+    bucket: Work
+  # The built-in agent that answers approval dialogs for agents with `approvals: all`.
+  supervisor:
+    builtin: true
+    model: sonnet
+    skill: supervisor
+    strategy: recommended
+    every: 60s
+
+# Skills: name -> directory holding SKILL.md. Loops and agents may only name skills declared here.
+skills:
+  review: .herdr-declared/skills/review
+  supervisor: .herdr-declared/skills/supervisor
+
+# Session loops, installed into the agent's own Claude session.
+loops:
+  review-branches:
+    agent: lead
+    every: 1h
+    skill: review
+    enabled: true
+
+# Approval policy: routine calls are answered by policy, risky ones wait for a human.
+approval_policies:
+  default:
+    strategy: recommended
+    hooks: shadow          # off | shadow | live. shadow logs what it would do without answering.
+    screen: off
+    tier0:
+      tools: [Read, Glob, Grep]
+      bash: ['^git (status|diff|log)\b', '^ls\b']
+
+# Keep-alive: how the supervisor treats a lead called "lead".
+keepalive:
+  notify_gap: 21600
+  resume_prompt: 'Fresh session. Resume your work.'
+  coceo_names: [lead]
+  coceo_regex: ^lead$
+  login_tail_lines: 8
+  rules:
+    working:
+      herdr: [working]
+      action: leave
+      note: working, left alone
+    rest:
+      action: leave
+      note: left alone
+
+# Plumbing: logs, state and who gets notified. notify is any command that takes one text argument.
+runtime:
+  globals:
+    supervise_log: ~/Library/Logs/herdr-declare/supervise.log
+    state_dir: ~/Library/Logs/herdr-declare/state
+    notify: /usr/bin/true
+    quiet_hours: [22, 8]
+    ledger_dir: .herdr-declared/ledger
+    owner: you
+  lead_alarm:
+    agent: lead
+    ticks: 3
+    repeat_minutes: 30
+    text: 'lead blocked {mins} min (since {since}).'
+    cleared_text: 'lead taking prompts again ({mins} min).'
+  watchdog:
+    stale_minutes: 20
+    repeat_minutes: 60
+    text: 'supervisor silent {mins} min (last line {last}).'
+    wake_gap_minutes: 60
+    wake_text: 'checks did not run from {from} to {to}.'
+  ledger:
+    overdue_repeat_minutes: 60
+    text: 'overdue: {owner} owes {to}: {title} (due {due}, id {id}).'
+  repos:
+    demo:
+      auto_merge: false
