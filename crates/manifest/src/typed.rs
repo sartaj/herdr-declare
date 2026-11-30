@@ -94,6 +94,46 @@ pub struct VmProvision {
     pub npm: Vec<String>,
     pub run: Vec<String>,
     pub herdr: bool,
+    /// Homebrew casks (`brew install --cask`).
+    pub casks: Vec<String>,
+}
+
+/// One `guest.tcc` entry: privacy grants for a client (bundle id or absolute path).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct VmTcc {
+    pub client: String,
+    pub services: Vec<String>,
+    /// AppleEvents only: the app the client may script, `com.apple.systemevents` by default.
+    pub target: Option<String>,
+}
+
+/// `guest.browser`: Chrome with a persistent profile and a CDP port, started at login.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct VmBrowser {
+    pub app: String,
+    /// Guest path of the user-data dir.
+    pub profile: String,
+    pub cdp_port: u16,
+    /// (site, user secret, password secret)
+    pub logins: Vec<(String, String, String)>,
+}
+
+/// The `guest:` block: settings applied inside the VM after provision, each an idempotent stage.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct VmGuest {
+    pub hostname: Option<String>,
+    /// `admin_password: rotate`.
+    pub admin_password_rotate: bool,
+    /// `ssh: key_only`.
+    pub ssh_key_only: bool,
+    /// Host path of the public key to install; `~/.ssh/id_ed25519.pub` when unset.
+    pub ssh_pubkey: Option<String>,
+    /// `screensharing: off`.
+    pub screensharing_off: bool,
+    pub claude_preseed: bool,
+    pub herdr_at_boot: bool,
+    pub tcc: Vec<VmTcc>,
+    pub browser: Option<VmBrowser>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -138,6 +178,7 @@ pub struct VmDecl {
     pub provision: VmProvision,
     pub secrets: Option<VmSecrets>,
     pub moshi: Option<VmMoshi>,
+    pub guest: Option<VmGuest>,
     pub android_host_emulator: bool,
 }
 
@@ -332,6 +373,7 @@ impl Manifest {
                         npm: strs(p.and_then(|p| p.get("npm"))),
                         run: strs(p.and_then(|p| p.get("run"))),
                         herdr: p.and_then(|p| p.get("herdr")).and_then(|b| b.as_bool()).unwrap_or(false),
+                        casks: strs(p.and_then(|p| p.get("casks"))),
                     },
                     secrets: s.get("secrets").filter(|x| x.is_map()).map(|x| VmSecrets {
                         provider: opt_str(x.get("provider")).unwrap_or_else(|| "gopass".into()),
@@ -348,6 +390,26 @@ impl Manifest {
                             host_access: x.get("host_access").and_then(|b| b.as_bool()).unwrap_or(false),
                             name: opt_str(x.get("name")).unwrap_or_else(|| name.clone()),
                         }
+                    }),
+                    guest: s.get("guest").filter(|x| x.is_map()).map(|x| VmGuest {
+                        hostname: opt_str(x.get("hostname")),
+                        admin_password_rotate: opt_str(x.get("admin_password")).as_deref() == Some("rotate"),
+                        ssh_key_only: opt_str(x.get("ssh")).as_deref() == Some("key_only"),
+                        ssh_pubkey: opt_str(x.get("ssh_pubkey")),
+                        screensharing_off: opt_str(x.get("screensharing")).as_deref() == Some("off") || x.get("screensharing").and_then(|b| b.as_bool()) == Some(false),
+                        claude_preseed: x.get("claude_preseed").and_then(|b| b.as_bool()).unwrap_or(false),
+                        herdr_at_boot: x.get("herdr_at_boot").and_then(|b| b.as_bool()).unwrap_or(false),
+                        browser: x.get("browser").filter(|b| b.is_map()).map(|b| VmBrowser {
+                            app: opt_str(b.get("app")).unwrap_or_default(),
+                            profile: opt_str(b.get("profile")).unwrap_or_else(|| "~/.herdr-vm/chrome-profile".into()),
+                            cdp_port: b.get("cdp_port").and_then(|p| p.as_i64()).map(|p| p as u16).unwrap_or(9222),
+                            logins: b.get("logins").and_then(|l| l.as_seq()).map(|l| l.iter().map(|i| (opt_str(i.get("site")).unwrap_or_default(), opt_str(i.get("user")).unwrap_or_default(), opt_str(i.get("password")).unwrap_or_default())).collect()).unwrap_or_default(),
+                        }),
+                        tcc: x.get("tcc").and_then(|t| t.as_seq()).map(|t| t.iter().map(|e| VmTcc {
+                            client: opt_str(e.get("client")).unwrap_or_default(),
+                            services: strs(e.get("services")),
+                            target: opt_str(e.get("target")),
+                        }).collect()).unwrap_or_default(),
                     }),
                     android_host_emulator: s.get("android").and_then(|a| a.get("emulator")).and_then(|e| e.as_str()) == Some("host"),
                     name,

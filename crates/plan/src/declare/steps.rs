@@ -441,12 +441,31 @@ impl<'a> Declare<'a> {
         Some(hmc::moshi::MoshiSpec { machine: m.name.clone(), prefix, pair_token: x.pair_token.clone(), hooks: x.hooks.clone(), host_access: x.host_access, name: x.name.clone() })
     }
 
+    fn machine_guest_spec(m: &VmDecl) -> Option<hmc::guest::GuestSpec> {
+        let g = m.guest.as_ref()?;
+        Some(hmc::guest::GuestSpec {
+            machine: m.name.clone(),
+            prefix: m.secrets.as_ref().map(|s| s.prefix.clone()),
+            hostname: g.hostname.clone(),
+            admin_password_rotate: g.admin_password_rotate,
+            ssh_key_only: g.ssh_key_only,
+            ssh_pubkey: g.ssh_pubkey.clone(),
+            screensharing_off: g.screensharing_off,
+            claude_preseed: g.claude_preseed,
+            herdr_at_boot: g.herdr_at_boot,
+            browser: g.browser.as_ref().map(|b| hmc::guest::BrowserSpec { app: b.app.clone(), profile: b.profile.clone(), cdp_port: b.cdp_port, logins: b.logins.clone() }),
+            tcc: g.tcc.iter().map(|t| (t.client.clone(), t.services.clone(), t.target.clone())).collect(),
+            dirs: m.dirs.keys().cloned().collect(),
+        })
+    }
+
     fn machine_provision_spec(m: &VmDecl) -> hmc::provision::ProvisionSpec {
         hmc::provision::ProvisionSpec {
             brew: m.provision.brew.clone(),
             npm: m.provision.npm.clone(),
             run: m.provision.run.clone(),
             herdr: m.provision.herdr,
+            casks: m.provision.casks.clone(),
             secrets: m.secrets.is_some(),
             moshi: m.moshi.is_some(),
         }
@@ -599,6 +618,12 @@ impl<'a> Declare<'a> {
             if need_secrets && info.running {
                 self.say("~", &format!("machine {} secrets (not synced yet)", m.name));
             }
+            let guest_pending = Self::machine_guest_spec(m).map(|g| g.pending(Some(&rec))).unwrap_or_default();
+            if info.running {
+                for (_, _, label) in &guest_pending {
+                    self.say("~", &format!("machine {} guest: {label}", m.name));
+                }
+            }
             let need_moshi = Self::machine_moshi_spec(m).is_some_and(|ms| !ms.is_done(Some(&rec)));
             if need_moshi && info.running {
                 self.say("~", &format!("machine {} moshi (pair, hooks, service)", m.name));
@@ -629,7 +654,7 @@ impl<'a> Declare<'a> {
             }
             let was_running = info.running && !(hardware || restart);
             if was_running {
-                if !pending.is_empty() || need_secrets || need_moshi {
+                if !pending.is_empty() || need_secrets || need_moshi || !guest_pending.is_empty() {
                     self.machine_finish(st, &drv, m, &steps, &pspec, secrets.as_ref());
                 }
             } else {
@@ -717,11 +742,50 @@ impl<'a> Declare<'a> {
                     if !r.absent.is_empty() {
                         self.say("!", &format!("machine {}: not in the Mac's gopass yet: {}", m.name, r.absent.join(", ")));
                     }
-                    self.machine_moshi(st, drv, m);
                 }
-                Err(e) => self.say("!", &format!("machine {}: secrets: {e}", m.name)),
+                Err(e) => {
+                    self.say("!", &format!("machine {}: secrets: {e}", m.name));
+                    return;
+                }
             }
         }
+        // guest settings first (the hostname is what the moshi host link advertises), moshi last
+        if !self.machine_guest(st, drv, m) {
+            return;
+        }
+        self.machine_moshi(st, drv, m);
+    }
+
+    /// The `guest:` stages not yet recorded, in order (ssh key-only before the password rotation). Each is
+    /// recorded as it finishes. False when one failed: the rest wait for the next apply.
+    fn machine_guest(&mut self, st: &mut State, drv: &hmc::Tart, m: &VmDecl) -> bool {
+        let Some(gs) = Self::machine_guest_spec(m) else { return true };
+        let pending = gs.pending(st.section("machines").get(&m.name));
+        for (stage, value, label) in pending {
+            match hmc::guest::run_stage(drv, &m.name, &gs, stage) {
+                Ok(lines) => {
+                    let skipped = hmc::guest::was_skipped(&lines);
+                    for l in &lines {
+                        self.say(if skipped { "!" } else { "=" }, &format!("machine {} guest {}: {l}", m.name, stage.id()));
+                    }
+                    if skipped {
+                        continue;
+                    }
+                    if let Some(o) = st.section_mut("machines").get_mut(&m.name).and_then(Value::as_object_mut) {
+                        if let Some(g) = o.entry("guest").or_insert_with(|| json!({})).as_object_mut() {
+                            g.insert(stage.id().into(), hmc::guest::record(&value, &iso(self.sup.now)));
+                        }
+                    }
+                    self.save_now(st);
+                    self.dlog("co-ceo", &format!("machine {} guest: {label}", m.name), "declare.machine");
+                }
+                Err(e) => {
+                    self.say("!", &format!("machine {}: guest {}: {e}; rerun apply to resume", m.name, stage.id()));
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// The `moshi:` stage, once the secrets are in the guest. Recorded in state.json when it completes; a missing
@@ -733,6 +797,12 @@ impl<'a> Declare<'a> {
         }
         match hmc::moshi::stage(drv, &m.name, &ms) {
             Ok(hmc::moshi::Outcome::Skipped(why)) => self.say("!", &format!("machine {}: moshi skipped, {why}", m.name)),
+            Ok(hmc::moshi::Outcome::Pending(lines, why)) => {
+                for l in &lines {
+                    self.say("=", &format!("machine {} moshi: {l}", m.name));
+                }
+                self.say("!", &format!("machine {}: moshi pending, {why}", m.name));
+            }
             Ok(hmc::moshi::Outcome::Done(lines)) => {
                 for l in &lines {
                     self.say("=", &format!("machine {} moshi: {l}", m.name));

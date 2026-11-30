@@ -114,12 +114,31 @@ fn moshi_spec(m: &hm::VmDecl) -> Option<hmc::moshi::MoshiSpec> {
     Some(hmc::moshi::MoshiSpec { machine: m.name.clone(), prefix, pair_token: x.pair_token.clone(), hooks: x.hooks.clone(), host_access: x.host_access, name: x.name.clone() })
 }
 
+fn guest_spec(m: &hm::VmDecl) -> Option<hmc::guest::GuestSpec> {
+    let g = m.guest.as_ref()?;
+    Some(hmc::guest::GuestSpec {
+        machine: m.name.clone(),
+        prefix: m.secrets.as_ref().map(|s| s.prefix.clone()),
+        hostname: g.hostname.clone(),
+        admin_password_rotate: g.admin_password_rotate,
+        ssh_key_only: g.ssh_key_only,
+        ssh_pubkey: g.ssh_pubkey.clone(),
+        screensharing_off: g.screensharing_off,
+        claude_preseed: g.claude_preseed,
+        herdr_at_boot: g.herdr_at_boot,
+        browser: g.browser.as_ref().map(|b| hmc::guest::BrowserSpec { app: b.app.clone(), profile: b.profile.clone(), cdp_port: b.cdp_port, logins: b.logins.clone() }),
+        tcc: g.tcc.iter().map(|t| (t.client.clone(), t.services.clone(), t.target.clone())).collect(),
+        dirs: m.dirs.keys().cloned().collect(),
+    })
+}
+
 fn pspec(m: &hm::VmDecl) -> hmc::provision::ProvisionSpec {
     hmc::provision::ProvisionSpec {
         brew: m.provision.brew.clone(),
         npm: m.provision.npm.clone(),
         run: m.provision.run.clone(),
         herdr: m.provision.herdr,
+        casks: m.provision.casks.clone(),
         secrets: m.secrets.is_some(),
         moshi: m.moshi.is_some(),
     }
@@ -226,6 +245,33 @@ fn provision_and_secrets(c: &Ctx) -> Result<(), String> {
             }
         })?;
     }
+    if let Some(gs) = guest_spec(m) {
+        let rec = with_state(c, |st| st.section("machines").get(&m.name).cloned())?;
+        for (stage, value, label) in gs.stages() {
+            // the Claude pre-seed is cheap and picks up repos cloned since: it runs on every up
+            let always = stage == hmc::guest::Stage::ClaudePreseed;
+            if !always && hmc::guest::stage_done(rec.as_ref(), stage, &value) {
+                continue;
+            }
+            println!("guest {}: {label}", m.name);
+            let lines = hmc::guest::run_stage(&c.drv, &m.name, &gs, stage).map_err(|e| format!("guest {}: {e}", stage.id()))?;
+            let skipped = hmc::guest::was_skipped(&lines);
+            for l in lines {
+                println!("guest {}: {l}", m.name);
+            }
+            if skipped {
+                continue;
+            }
+            with_state(c, |st| {
+                if let Some(o) = st.section_mut("machines").get_mut(&m.name).and_then(Value::as_object_mut) {
+                    let g = o.entry("guest").or_insert_with(|| json!({}));
+                    if let Some(go) = g.as_object_mut() {
+                        go.insert(stage.id().into(), hmc::guest::record(&value, &iso(now())));
+                    }
+                }
+            })?;
+        }
+    }
     if let Some(ms) = moshi_spec(m) {
         let rec = with_state(c, |st| st.section("machines").get(&m.name).cloned())?;
         if ms.is_done(rec.as_ref()) {
@@ -233,6 +279,12 @@ fn provision_and_secrets(c: &Ctx) -> Result<(), String> {
         } else {
             match hmc::moshi::stage(&c.drv, &m.name, &ms).map_err(|e| format!("moshi: {e}"))? {
                 hmc::moshi::Outcome::Skipped(why) => println!("moshi {}: skipped, {why}", m.name),
+                hmc::moshi::Outcome::Pending(lines, why) => {
+                    for l in lines {
+                        println!("moshi {}: {l}", m.name);
+                    }
+                    println!("moshi {}: pending, {why}", m.name);
+                }
                 hmc::moshi::Outcome::Done(lines) => {
                     for l in lines {
                         println!("moshi {}: {l}", m.name);

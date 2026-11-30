@@ -11,9 +11,17 @@ use crate::raw::loop_name_re;
 type Map_ = IndexMap<Key, Node>;
 
 pub const VM_DRIVERS: [&str; 1] = ["tart"];
-pub const VM_KEYS: [&str; 12] =
-    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi"];
-const PROVISION_KEYS: [&str; 4] = ["brew", "npm", "run", "herdr"];
+pub const VM_KEYS: [&str; 13] =
+    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi", "guest"];
+const PROVISION_KEYS: [&str; 5] = ["brew", "npm", "run", "herdr", "casks"];
+const GUEST_KEYS: [&str; 9] =
+    ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot", "tcc", "browser"];
+const BROWSER_KEYS: [&str; 4] = ["app", "profile", "cdp_port", "logins"];
+const LOGIN_KEYS: [&str; 3] = ["site", "user", "password"];
+const TCC_KEYS: [&str; 3] = ["client", "services", "target"];
+/// Grantable privacy services (the `kTCCService` suffix).
+pub const TCC_SERVICES: [&str; 8] =
+    ["ScreenCapture", "Accessibility", "AppleEvents", "ListenEvent", "PostEvent", "SystemPolicyAllFiles", "Camera", "Microphone"];
 const SECRETS_KEYS: [&str; 5] = ["provider", "prefix", "names", "env_vars", "files"];
 const MOSHI_KEYS: [&str; 4] = ["pair_token", "hooks", "host_access", "name"];
 const SECRET_PROVIDERS: [&str; 1] = ["gopass"];
@@ -36,6 +44,18 @@ fn env_name_re() -> &'static Regex {
 fn hook_target_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"^[a-z][a-z0-9-]*$").unwrap())
+}
+fn hostname_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$").unwrap())
+}
+fn cask_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._@+/-]*$").unwrap())
+}
+fn tcc_client_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^([A-Za-z0-9][A-Za-z0-9._-]*|/[A-Za-z0-9._/@+-]+)$").unwrap())
 }
 fn prefix_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -153,6 +173,138 @@ fn moshi_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>)
     }
 }
 
+fn browser_errors(wg: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>) {
+    let Some(m) = n.as_map() else {
+        e.push(format!("{wg} browser must be a map"));
+        return;
+    };
+    e.extend(unknown(&format!("{wg} browser"), m, &BROWSER_KEYS));
+    if m.get(&Key::s("app")).and_then(|a| a.as_str()) != Some("google-chrome") {
+        e.push(format!("{wg} browser app must be google-chrome (install it with provision casks)"));
+    }
+    if let Some(p) = m.get(&Key::s("profile")) {
+        if !p.as_str().is_some_and(|s| (s.starts_with("~/") || s.starts_with('/')) && !s.contains("..") && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-/~@+".contains(c))) {
+            e.push(format!("{wg} browser profile must be a guest path (absolute or ~/...) of letters, digits and . _ - /"));
+        }
+    }
+    if let Some(p) = m.get(&Key::s("cdp_port")) {
+        if !p.as_i64().is_some_and(|p| (1024..=65535).contains(&p)) {
+            e.push(format!("{wg} browser cdp_port must be a port from 1024 to 65535"));
+        }
+    }
+    if let Some(l) = m.get(&Key::s("logins")) {
+        let listed: HashSet<&str> = secrets.and_then(|s| s.get("names")).and_then(|n| n.as_seq()).map(|s| s.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+        match l.as_seq() {
+            None => e.push(format!("{wg} browser logins must be a list of {{site, user, password}}")),
+            Some(items) => {
+                if secrets.is_none() && !items.is_empty() {
+                    e.push(format!("{wg} browser logins need a secrets block that lists the user and password secrets under names"));
+                }
+                for it in items {
+                    let Some(im) = it.as_map() else {
+                        e.push(format!("{wg} browser logins entries must be maps"));
+                        continue;
+                    };
+                    e.extend(unknown(&format!("{wg} browser login"), im, &LOGIN_KEYS));
+                    if im.get(&Key::s("site")).and_then(|s| s.as_str()) != Some("google") {
+                        e.push(format!("{wg} browser login site must be google"));
+                    }
+                    for k in ["user", "password"] {
+                        match im.get(&Key::s(k)).and_then(|s| s.as_str()) {
+                            None => e.push(format!("{wg} browser login {k} must name a secret")),
+                            Some(t) if secrets.is_some() && !listed.contains(t) => e.push(format!("{wg} browser login {k} {t} is not listed under secrets names")),
+                            Some(_) => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn guest_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>) {
+    let has_secrets = secrets.is_some_and(|s| s.is_map());
+    let Some(m) = n.as_map() else {
+        e.push(format!("{wh}: guest must be a map"));
+        return;
+    };
+    let wg = format!("{wh}: guest");
+    e.extend(unknown(&wg, m, &GUEST_KEYS));
+    if let Some(h) = m.get(&Key::s("hostname")) {
+        if !h.as_str().is_some_and(|t| hostname_re().is_match(t)) {
+            e.push(format!("{wg} hostname must be letters, digits and dashes (at most 63, not starting with a dash)"));
+        }
+    }
+    if let Some(a) = m.get(&Key::s("admin_password")) {
+        if a.as_str() != Some("rotate") {
+            e.push(format!("{wg} admin_password must be rotate"));
+        } else if !has_secrets {
+            e.push(format!("{wg} admin_password: rotate needs a secrets block (the new password is kept in gopass under <prefix>/admin-password)"));
+        }
+    }
+    if let Some(a) = m.get(&Key::s("ssh")) {
+        if a.as_str() != Some("key_only") {
+            e.push(format!("{wg} ssh must be key_only"));
+        }
+    }
+    if let Some(k) = m.get(&Key::s("ssh_pubkey")) {
+        if !k.as_str().is_some_and(|s| (s.starts_with("~/") || s.starts_with('/')) && !s.contains('\n') && !s.contains("..")) {
+            e.push(format!("{wg} ssh_pubkey must be a host path to a public key (absolute or starting with ~/)"));
+        }
+        if m.get(&Key::s("ssh")).and_then(|a| a.as_str()) != Some("key_only") {
+            e.push(format!("{wg} ssh_pubkey only applies with ssh: key_only"));
+        }
+    }
+    if let Some(a) = m.get(&Key::s("screensharing")) {
+        // YAML 1.1 reads a bare `off` as false
+        if a.as_str() != Some("off") && a.as_bool() != Some(false) {
+            e.push(format!("{wg} screensharing must be off"));
+        }
+    }
+    if let Some(b) = m.get(&Key::s("browser")) {
+        browser_errors(&wg, b, secrets, e);
+    }
+    if let Some(t) = m.get(&Key::s("tcc")) {
+        match t.as_seq() {
+            None => e.push(format!("{wg} tcc must be a list of {{client, services}} entries")),
+            Some(items) => {
+                for it in items {
+                    let Some(im) = it.as_map() else {
+                        e.push(format!("{wg} tcc entries must be maps with client and services"));
+                        continue;
+                    };
+                    e.extend(unknown(&format!("{wg} tcc"), im, &TCC_KEYS));
+                    if !im.get(&Key::s("client")).and_then(|c| c.as_str()).is_some_and(|c| tcc_client_re().is_match(c)) {
+                        e.push(format!("{wg} tcc client must be a bundle id (com.apple.Terminal) or an absolute path without spaces"));
+                    }
+                    let svcs: Vec<&str> = im.get(&Key::s("services")).and_then(|x| x.as_seq()).map(|x| x.iter().filter_map(|y| y.as_str()).collect()).unwrap_or_default();
+                    if svcs.is_empty() || im.get(&Key::s("services")).and_then(|x| x.as_seq()).is_some_and(|x| x.len() != svcs.len()) {
+                        e.push(format!("{wg} tcc services must be a non-empty list of: {}", TCC_SERVICES.join(", ")));
+                    }
+                    for sv in &svcs {
+                        if !TCC_SERVICES.contains(sv) {
+                            e.push(format!("{wg} tcc service {sv} is unknown (known: {})", TCC_SERVICES.join(", ")));
+                        }
+                    }
+                    if let Some(tg) = im.get(&Key::s("target")) {
+                        if !tg.as_str().is_some_and(|c| tcc_client_re().is_match(c)) {
+                            e.push(format!("{wg} tcc target must be a bundle id (default com.apple.systemevents)"));
+                        }
+                        if !svcs.contains(&"AppleEvents") {
+                            e.push(format!("{wg} tcc target only applies to the AppleEvents service"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for k in ["claude_preseed", "herdr_at_boot"] {
+        if m.get(&Key::s(k)).is_some_and(|b| b.as_bool().is_none()) {
+            e.push(format!("{wg} {k} must be true or false"));
+        }
+    }
+}
+
 fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
     let nm = name.py_str();
     if !name.as_str().is_some_and(|s| loop_name_re().is_match(s)) {
@@ -219,9 +371,16 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
             None => e.push(format!("{wh}: provision must be a map")),
             Some(pm) => {
                 e.extend(unknown(&format!("{wh}: provision"), pm, &PROVISION_KEYS));
-                for k in ["brew", "npm", "run"] {
+                for k in ["brew", "npm", "run", "casks"] {
                     if let Some(n) = pm.get(&Key::s(k)) {
                         str_list(&wh, &format!("provision {k}"), n, e);
+                    }
+                }
+                if let Some(cs) = pm.get(&Key::s("casks")).and_then(|c| c.as_seq()) {
+                    for c in cs {
+                        if !c.as_str().is_some_and(|t| cask_re().is_match(t)) {
+                            e.push(format!("{wh}: provision cask {} must be a cask name like google-chrome", c.repr()));
+                        }
                     }
                 }
                 if let Some(h) = pm.get(&Key::s("herdr")) {
@@ -237,6 +396,9 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
     }
     if let Some(mo) = m.get(&Key::s("moshi")) {
         moshi_errors(&wh, mo, m.get(&Key::s("secrets")), e);
+    }
+    if let Some(g) = m.get(&Key::s("guest")) {
+        guest_errors(&wh, g, m.get(&Key::s("secrets")), e);
     }
     if let Some(a) = m.get(&Key::s("android")) {
         match a.as_map() {

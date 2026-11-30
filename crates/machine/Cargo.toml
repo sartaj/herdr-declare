@@ -7,3 +7,4 @@ edition = "2024"
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 libc = { workspace = true }
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
