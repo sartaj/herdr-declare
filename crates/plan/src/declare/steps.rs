@@ -655,6 +655,7 @@ impl<'a> Declare<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// Boot, provision what is pending, sync secrets. Reasons for a stop are printed, never fatal.
     fn machine_up_and_provision(
         &mut self,

@@ -51,7 +51,7 @@ impl Tart {
             a.push("-i".into());
         }
         a.push(vm.to_string());
-        a.push("--".into());
+        // no `--`: tart (2.42) would take it as the command and exit 125
         a.extend(argv.iter().cloned());
         a
     }
@@ -215,10 +215,10 @@ impl Driver for Tart {
         let t0 = Instant::now();
         let probe: Vec<String> = ["/usr/bin/true"].map(String::from).to_vec();
         loop {
-            if let Ok(o) = self.exec(vm, &probe, None, Duration::from_secs(20)) {
-                if o.ok() {
-                    return Ok(());
-                }
+            if let Ok(o) = self.exec(vm, &probe, None, Duration::from_secs(20))
+                && o.ok()
+            {
+                return Ok(());
             }
             if t0.elapsed() > timeout {
                 let log = std::fs::read_to_string(self.log_path(vm)).unwrap_or_default();
@@ -237,7 +237,7 @@ impl Driver for Tart {
 impl Tart {
     /// An interactive login shell in the guest, on our terminal. The guest shell's exit code.
     pub fn shell(&self, vm: &str) -> Result<i32> {
-        let argv = vec![self.bin.clone(), "exec".into(), "-i".into(), "-t".into(), vm.into(), "--".into(), "/bin/zsh".into(), "-l".into()];
+        let argv = vec![self.bin.clone(), "exec".into(), "-i".into(), "-t".into(), vm.into(), "/bin/zsh".into(), "-l".into()];
         proc::run_inherit(&argv)
     }
 }

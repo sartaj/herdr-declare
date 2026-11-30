@@ -66,10 +66,10 @@ pub fn store_dir(prefix: &str) -> Result<Option<PathBuf>> {
     let o = gopass_ok(&["config"])?;
     let want = format!("mounts.{prefix}.path");
     for l in o.out_str().lines() {
-        if let Some((k, v)) = l.split_once(" = ") {
-            if k.trim() == want {
-                return Ok(Some(expand_gopass_home(v.trim())));
-            }
+        if let Some((k, v)) = l.split_once(" = ")
+            && k.trim() == want
+        {
+            return Ok(Some(expand_gopass_home(v.trim())));
         }
     }
     Ok(None)
@@ -136,9 +136,8 @@ fn names_in(dir: &Path) -> Vec<String> {
 
 /// The sub-store as one tar (every file in it is age-encrypted).
 pub fn export(s: &SecretsSpec) -> Result<Vec<u8>> {
-    let dir = store_dir(&s.prefix)?.ok_or_else(|| {
-        Error::msg(format!("no gopass sub-store {} yet: `herdr-declare machine up {}` creates it, then `gopass insert {}/<name>`", s.prefix, s.machine, s.prefix))
-    })?;
+    // creates and mounts the sub-store when it is not there yet, so `gopass insert` has a place to write
+    let dir = ensure_substore(&s.prefix)?;
     let have = names_in(&dir);
     let missing: Vec<&String> = s.names.iter().filter(|n| !have.contains(n)).collect();
     if !missing.is_empty() {
