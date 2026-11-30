@@ -119,6 +119,8 @@ pub struct VmDecl {
     pub disk_gb: Option<u64>,
     /// `vnc` or `none` (headless).
     pub display: String,
+    /// `nat` (default), `softnet` or `bridged:<interface>`.
+    pub network: String,
     /// share name -> host path (`~` expanded by the consumer).
     pub dirs: IndexMap<String, String>,
     pub provision: VmProvision,
@@ -310,6 +312,7 @@ impl Manifest {
                     memory_mb: opt_str(s.get("memory")).and_then(|m| size_mb(&m)),
                     disk_gb: opt_str(s.get("disk")).and_then(|m| size_mb(&m)).map(|mb| mb.div_ceil(1024)),
                     display: opt_str(s.get("display")).unwrap_or_else(|| "none".into()),
+                    network: opt_str(s.get("network")).unwrap_or_else(|| "nat".into()),
                     dirs: str_map(s.get("dirs")),
                     provision: VmProvision {
                         brew: strs(p.and_then(|p| p.get("brew"))),

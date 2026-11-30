@@ -136,6 +136,8 @@ struct MachineDecl {
     disk: Option<String>,
     /// `vnc` or `none`.
     display: Option<String>,
+    /// `nat` (default), `softnet` or `bridged:<interface>`, for example `bridged:en0`.
+    network: Option<String>,
     /// share name -> host path, mounted at /Volumes/My Shared Files/<name>.
     dirs: Option<Map<String>>,
     provision: Option<Provision>,

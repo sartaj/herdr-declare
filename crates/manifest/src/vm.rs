@@ -11,8 +11,8 @@ use crate::raw::loop_name_re;
 type Map_ = IndexMap<Key, Node>;
 
 pub const VM_DRIVERS: [&str; 1] = ["tart"];
-pub const VM_KEYS: [&str; 10] =
-    ["driver", "image", "cpu", "memory", "disk", "display", "dirs", "provision", "secrets", "android"];
+pub const VM_KEYS: [&str; 11] =
+    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android"];
 const PROVISION_KEYS: [&str; 4] = ["brew", "npm", "run", "herdr"];
 const SECRETS_KEYS: [&str; 5] = ["provider", "prefix", "names", "env_vars", "files"];
 const SECRET_PROVIDERS: [&str; 1] = ["gopass"];
@@ -151,6 +151,14 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
     if let Some(d) = m.get(&Key::s("display")) {
         if !d.as_str().is_some_and(|d| DISPLAYS.contains(&d)) {
             e.push(format!("{wh}: display must be vnc or none"));
+        }
+    }
+    if let Some(n) = m.get(&Key::s("network")) {
+        let ok = n.as_str().is_some_and(|n| {
+            n == "nat" || n == "softnet" || n.strip_prefix("bridged:").is_some_and(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_alphanumeric() || " -_.".contains(c)))
+        });
+        if !ok {
+            e.push(format!("{wh}: network must be nat, softnet or bridged:<interface> (for example bridged:en0)"));
         }
     }
     if let Some(d) = m.get(&Key::s("dirs")) {

@@ -453,14 +453,14 @@ impl<'a> Declare<'a> {
             // the shared folder lives on the Mac: made if missing, never deleted
             std::fs::create_dir_all(p).map_err(|e| format!("cannot create shared dir {}: {e}", p.display()))?;
         }
-        drv.run_detached(&m.name, &hmc::RunOpts { dirs, vnc: m.display == "vnc" }).map_err(|e| e.to_string())?;
+        drv.run_detached(&m.name, &hmc::RunOpts { dirs, vnc: m.display == "vnc", network: m.network.clone() }).map_err(|e| e.to_string())?;
         drv.wait_ready(&m.name, Duration::from_secs(300)).map_err(|e| e.to_string())
     }
 
     fn machine_record(m: &VmDecl, provisioned: Vec<String>, origin: &str, now: i64) -> Value {
         let dirs: Map<String, Value> = m.dirs.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
         json!({"driver": m.driver, "image": m.image, "cpu": m.cpu, "memory_mb": m.memory_mb, "disk_gb": m.disk_gb,
-            "display": m.display, "dirs": dirs, "provisioned": provisioned, "origin": origin, "created_at": iso(now)})
+            "display": m.display, "network": m.network, "dirs": dirs, "provisioned": provisioned, "origin": origin, "created_at": iso(now)})
     }
 
     fn save_now(&mut self, st: &mut State) {
@@ -559,6 +559,10 @@ impl<'a> Declare<'a> {
                 diffs.push(format!("dirs {} -> {}", rec_dirs.keys().cloned().collect::<Vec<_>>().join(","), want_dirs.keys().cloned().collect::<Vec<_>>().join(",")));
                 restart = true;
             }
+            if gs(&rec, "network").unwrap_or("nat") != m.network {
+                diffs.push(format!("network {} -> {}", gs(&rec, "network").unwrap_or("nat"), m.network));
+                restart = true;
+            }
             if gs(&rec, "display").is_some_and(|d| d != m.display) {
                 diffs.push(format!("display {} -> {}", gs(&rec, "display").unwrap_or(""), m.display));
                 restart = true;
@@ -608,6 +612,7 @@ impl<'a> Declare<'a> {
                 o.insert("disk_gb".into(), json!(m.disk_gb));
                 o.insert("dirs".into(), json!(dirs));
                 o.insert("display".into(), json!(m.display));
+                o.insert("network".into(), json!(m.network));
             }
             let was_running = info.running && !(hardware || restart);
             if was_running {

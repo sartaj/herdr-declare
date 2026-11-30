@@ -60,6 +60,8 @@ pub struct RunOpts {
     pub dirs: Vec<(String, PathBuf)>,
     /// Show a VNC server instead of staying fully headless.
     pub vnc: bool,
+    /// `nat`, `softnet` or `bridged:<interface>`.
+    pub network: String,
 }
 
 pub trait Driver {

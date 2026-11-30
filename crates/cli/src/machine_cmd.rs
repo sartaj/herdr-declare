@@ -172,7 +172,7 @@ fn boot(c: &Ctx) -> Result<(), String> {
     for (_, p) in &dirs {
         std::fs::create_dir_all(p).map_err(|e| format!("cannot create shared dir {}: {e}", p.display()))?;
     }
-    c.drv.run_detached(&c.decl.name, &hmc::RunOpts { dirs, vnc: c.decl.display == "vnc" }).map_err(|e| e.to_string())?;
+    c.drv.run_detached(&c.decl.name, &hmc::RunOpts { dirs, vnc: c.decl.display == "vnc", network: c.decl.network.clone() }).map_err(|e| e.to_string())?;
     c.drv.wait_ready(&c.decl.name, Duration::from_secs(300)).map_err(|e| e.to_string())
 }
 
@@ -182,7 +182,7 @@ fn create(c: &Ctx) -> Result<(), String> {
     c.drv.set(&m.name, &hmc::Resources { cpu: m.cpu, memory_mb: m.memory_mb, disk_gb: m.disk_gb }).map_err(|e| format!("set: {e}"))?;
     let dirs: serde_json::Map<String, Value> = m.dirs.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
     let rec = json!({"driver": m.driver, "image": m.image, "cpu": m.cpu, "memory_mb": m.memory_mb, "disk_gb": m.disk_gb,
-        "display": m.display, "dirs": dirs, "provisioned": [], "origin": "created", "created_at": iso(now())});
+        "display": m.display, "network": m.network, "dirs": dirs, "provisioned": [], "origin": "created", "created_at": iso(now())});
     with_state(c, |st| {
         st.section_mut("machines").insert(m.name.clone(), rec);
     })

@@ -126,6 +126,11 @@ impl Driver for Tart {
         if o.vnc {
             args.push("--vnc".into());
         }
+        if let Some(i) = o.network.strip_prefix("bridged:") {
+            args.push(format!("--net-bridged={i}"));
+        } else if o.network == "softnet" {
+            args.push("--net-softnet".into());
+        }
         for (name, path) in &o.dirs {
             args.push(format!("--dir={name}:{}", path.display()));
         }
