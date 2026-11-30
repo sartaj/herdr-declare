@@ -16,8 +16,10 @@ const IO_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub const KS_SHIFT: u32 = 0xffe1;
 pub const KS_CTRL: u32 = 0xffe3;
-pub const KS_ALT: u32 = 0xffe9;
-pub const KS_CMD: u32 = 0xffeb;
+// Apple's hypervisor VNC server follows the Remote Desktop convention, found by trying them: Alt_L is Command
+// (Super_L does nothing), Meta_L is Option (it types dead-key characters like a held Option key).
+pub const KS_ALT: u32 = 0xffe7;
+pub const KS_CMD: u32 = 0xffe9;
 
 /// A modifier key of a chord.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,7 +354,7 @@ impl Vnc {
         let mut m = vec![4u8, down as u8, 0, 0];
         m.extend(keysym.to_be_bytes());
         self.wr(&m)?;
-        std::thread::sleep(Duration::from_millis(12));
+        std::thread::sleep(Duration::from_millis(40));
         Ok(())
     }
 
