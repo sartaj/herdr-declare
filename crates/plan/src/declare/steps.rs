@@ -628,6 +628,16 @@ impl<'a> Declare<'a> {
             if need_moshi && info.running {
                 self.say("~", &format!("machine {} moshi (pair, hooks, service)", m.name));
             }
+            for s in &m.ui {
+                let pending = match s.run {
+                    hmc::ui::RunMode::Once => rec.get("ui").and_then(|u| u.get(&s.name)).is_none(),
+                    hmc::ui::RunMode::Always => true,
+                    hmc::ui::RunMode::Manual => false,
+                };
+                if pending && info.running {
+                    self.say("~", &format!("machine {} ui: {} ({}, runs on machine up)", m.name, s.name, s.run.as_str()));
+                }
+            }
             if !self.apply {
                 continue;
             }

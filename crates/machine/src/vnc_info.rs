@@ -24,7 +24,8 @@ impl std::fmt::Debug for VncInfo {
 /// Find the URL in the run log: the info, and where its password sits (byte offset, length) in the log.
 pub fn find_in_log(log: &[u8]) -> Option<(VncInfo, usize, usize)> {
     let pat = b"vnc://";
-    let start = log.windows(pat.len()).position(|w| w == pat)? + pat.len();
+    // the last one: an earlier boot's line is already blanked
+    let start = log.windows(pat.len()).rposition(|w| w == pat)? + pat.len();
     let end = start + log[start..].iter().position(|b| b.is_ascii_whitespace())?;
     let url = std::str::from_utf8(&log[start..end]).ok()?;
     let (auth, hostport) = url.rsplit_once('@')?;

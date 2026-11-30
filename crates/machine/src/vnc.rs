@@ -232,16 +232,39 @@ impl Vnc {
         pf.extend(255u16.to_be_bytes());
         pf.extend([16, 8, 0, 0, 0, 0]);
         self.wr(&pf)?;
-        // raw only
-        let mut enc = vec![2u8, 0, 0, 1];
-        enc.extend(0i32.to_be_bytes());
+        // Raw, plus the pseudo-encodings Apple's server wants a client to understand (it logs that it cannot
+        // support clients without them, and the VM's tart process went down on connect without them)
+        let encs = [0i32, -239, -223, -308];
+        let mut enc = vec![2u8, 0];
+        enc.extend((encs.len() as u16).to_be_bytes());
+        for e in encs {
+            enc.extend(e.to_be_bytes());
+        }
         self.wr(&enc)?;
         self.fb = vec![0u8; self.width as usize * self.height as usize * 4];
         Ok(())
     }
 
-    /// Ask for the whole screen and read until it has arrived.
+    fn resize(&mut self, w: usize, h: usize) {
+        self.width = w as u16;
+        self.height = h as u16;
+        self.fb = vec![0u8; w * h * 4];
+    }
+
+    /// Ask for the whole screen and read until it has arrived. A resize announced in the reply (the guest switches
+    /// from the boot size to its desktop size after login) makes the first frame empty: ask again.
     pub fn refresh(&mut self) -> Result<()> {
+        for _ in 0..4 {
+            if !self.refresh_once()? {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// True when the screen was resized by the reply.
+    fn refresh_once(&mut self) -> Result<bool> {
+        let size = (self.width, self.height);
         let mut req = vec![3u8, 0];
         for v in [0u16, 0, self.width, self.height] {
             req.extend(v.to_be_bytes());
@@ -255,8 +278,28 @@ impl Vnc {
                     for _ in 0..n {
                         let (x, y, w, h) = (self.u16()? as usize, self.u16()? as usize, self.u16()? as usize, self.u16()? as usize);
                         let enc = self.u32()? as i32;
-                        if enc != 0 {
-                            return Err(Error::msg(format!("vnc: server sent encoding {enc}, only raw is supported")));
+                        match enc {
+                            0 => {}
+                            // Cursor: pixels and a bitmask, not part of the screen
+                            -239 => {
+                                self.rd(w * h * 4 + w.div_ceil(8) * h)?;
+                                continue;
+                            }
+                            // DesktopSize: the screen was resized
+                            -223 => {
+                                self.resize(w, h);
+                                continue;
+                            }
+                            // ExtendedDesktopSize: screen list follows; y is the status (0 = ok)
+                            -308 => {
+                                let n = self.u8()? as usize;
+                                self.rd(3 + n * 16)?;
+                                if y == 0 {
+                                    self.resize(w, h);
+                                }
+                                continue;
+                            }
+                            other => return Err(Error::msg(format!("vnc: server sent encoding {other}, which this client does not read"))),
                         }
                         let data = self.rd(w * h * 4)?;
                         let stride = self.width as usize * 4;
@@ -268,7 +311,7 @@ impl Vnc {
                             self.fb[dst..dst + w * 4].copy_from_slice(&data[row * w * 4..(row + 1) * w * 4]);
                         }
                     }
-                    return Ok(());
+                    return Ok((self.width, self.height) != size);
                 }
                 1 => {
                     self.rd(1)?;

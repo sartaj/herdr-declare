@@ -131,6 +131,7 @@ impl Driver for Tart {
             args.push("--vnc-experimental".into());
             // a stale file from an earlier boot would point at a dead port
             let _ = std::fs::remove_file(self.vnc_file(vm));
+            let _ = std::fs::remove_file(self.log_path(vm));
         }
         if let Some(i) = o.network.strip_prefix("bridged:") {
             args.push(format!("--net-bridged={i}"));

@@ -30,7 +30,15 @@ pub enum MachineKind {
     },
     /// An interactive shell in the guest
     Ssh { name: String },
-    /// PNG of the guest screen: bytes on stdout, or -o FILE
+    /// Run one declared UI sequence (steps driven over the hypervisor VNC with OCR)
+    Ui {
+        name: String,
+        sequence: String,
+        /// Run even when the sequence's check passes
+        #[arg(long)]
+        force: bool,
+    },
+    /// PNG of the guest screen (the VNC display when the machine has one): bytes on stdout, or -o FILE
     Screenshot {
         name: String,
         #[arg(short, long)]
@@ -301,6 +309,47 @@ fn provision_and_secrets(c: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
+fn ui_done(c: &Ctx, seq: &str) -> Result<bool, String> {
+    with_state(c, |st| st.section("machines").get(&c.decl.name).and_then(|r| r.get("ui")).and_then(|u| u.get(seq)).is_some())
+}
+
+/// Run one sequence: skip when its check passes (unless `force`), stop at the first failing step, record success.
+fn run_ui_seq(c: &Ctx, seq: &hmc::ui::Sequence, force: bool) -> Result<(), String> {
+    let env = hmc::ui::UiEnv { tart: &c.drv, vm: &c.decl.name, secrets_prefix: c.decl.secrets.as_ref().map(|s| s.prefix.as_str()), moshi: c.decl.moshi.is_some() };
+    let record = |how: &str| {
+        with_state(c, |st| {
+            if let Some(o) = st.section_mut("machines").get_mut(&c.decl.name).and_then(Value::as_object_mut) {
+                let u = o.entry("ui").or_insert_with(|| json!({}));
+                if let Some(uo) = u.as_object_mut() {
+                    uo.insert(seq.name.clone(), json!({"how": how, "done_at": iso(now())}));
+                }
+            }
+        })
+    };
+    if !force && seq.check.is_some() && hmc::ui::check_passes(&env, seq).map_err(|e| format!("ui {}: check: {e}", seq.name))? {
+        println!("ui {}/{}: check passes, nothing to do", c.decl.name, seq.name);
+        return record("check");
+    }
+    let mut say = |l: &str| println!("ui {}/{}: {l}", c.decl.name, seq.name);
+    hmc::ui::run(&env, seq, &mut say).map_err(|e| e.to_string())?;
+    record("ran")
+}
+
+/// The `run: once` sequences not yet recorded and the `run: always` ones, after the guest stages.
+fn run_pending_ui(c: &Ctx) -> Result<(), String> {
+    for seq in &c.decl.ui {
+        let due = match seq.run {
+            hmc::ui::RunMode::Always => true,
+            hmc::ui::RunMode::Once => !ui_done(c, &seq.name)?,
+            hmc::ui::RunMode::Manual => false,
+        };
+        if due {
+            run_ui_seq(c, seq, false)?;
+        }
+    }
+    Ok(())
+}
+
 fn up(c: &Ctx) -> Result<(), String> {
     let exists = c.drv.list().map_err(|e| e.to_string())?.iter().any(|v| v.name == c.decl.name);
     if !exists {
@@ -309,6 +358,7 @@ fn up(c: &Ctx) -> Result<(), String> {
     }
     boot(c)?;
     provision_and_secrets(c)?;
+    run_pending_ui(c)?;
     println!("{}: up", c.decl.name);
     Ok(())
 }
@@ -381,6 +431,19 @@ pub fn machine(kind: MachineKind) -> ExitCode {
             let c = ctx(&name)?;
             let rc = c.drv.exec_inherit(&name, &argv).map_err(|e| e.to_string())?;
             Ok(exit_code(rc))
+        }
+        MachineKind::Ui { name, sequence, force } => {
+            let c = ctx(&name)?;
+            let seq = c.decl.ui.iter().find(|s| s.name == sequence).ok_or_else(|| {
+                let known: Vec<&str> = c.decl.ui.iter().map(|s| s.name.as_str()).collect();
+                format!("machine {name} declares no ui sequence {sequence} (declared: {})", if known.is_empty() { "none".into() } else { known.join(", ") })
+            })?;
+            let running = c.drv.list().map_err(|e| e.to_string())?.iter().any(|v| v.name == name && v.running);
+            if !running {
+                return Err(format!("machine {name} is not running (machine up {name})"));
+            }
+            run_ui_seq(&c, seq, force)?;
+            Ok(ExitCode::SUCCESS)
         }
         MachineKind::Ssh { name } => {
             let c = ctx(&name)?;
