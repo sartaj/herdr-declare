@@ -117,24 +117,41 @@ impl Screen {
         self.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")
     }
 
-    /// The first match of `needle` (case-insensitive substring), as the center of the words it covers.
-    pub fn find(&self, needle: &str) -> Option<Hit> {
+    /// Every match of `needle` in reading order, one per line, as the center of the words it covers. Case-insensitive;
+    /// a substring of the line, or with `exact` the whole line (trimmed) equal to the needle.
+    pub fn find_all(&self, needle: &str, exact: bool) -> Vec<Hit> {
+        let needle = needle.trim();
         let n: Vec<char> = needle.to_lowercase().chars().collect();
+        let mut out = Vec::new();
         if n.is_empty() {
-            return None;
+            return out;
         }
         for l in &self.lines {
-            let h: Vec<char> = l.text.to_lowercase().chars().collect();
-            let Some(at) = h.windows(n.len()).position(|w| w == n.as_slice()) else { continue };
-            let (a, b) = (at, at + n.len());
+            let lower = l.text.to_lowercase();
+            let h: Vec<char> = lower.chars().collect();
+            let (a, b) = if exact {
+                let t: Vec<char> = lower.trim().chars().collect();
+                if t != n {
+                    continue;
+                }
+                (0, h.len())
+            } else {
+                let Some(at) = h.windows(n.len()).position(|w| w == n.as_slice()) else { continue };
+                (at, at + n.len())
+            };
             let covered: Vec<&Word> = l.words.iter().filter(|w| w.start < b && w.end > a).collect();
             let rects: Vec<[f64; 4]> = if covered.is_empty() { vec![l.rect] } else { covered.iter().map(|w| w.rect).collect() };
             let x0 = rects.iter().map(|r| r[0]).fold(f64::MAX, f64::min);
             let x1 = rects.iter().map(|r| r[0] + r[2]).fold(f64::MIN, f64::max);
             let y0 = rects.iter().map(|r| r[1]).fold(f64::MAX, f64::min);
             let y1 = rects.iter().map(|r| r[1] + r[3]).fold(f64::MIN, f64::max);
-            return Some(Hit { line: l.text.clone(), x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0 });
+            out.push(Hit { line: l.text.clone(), x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0 });
         }
-        None
+        out
+    }
+
+    /// The first match of `needle` (case-insensitive substring), as the center of the words it covers.
+    pub fn find(&self, needle: &str) -> Option<Hit> {
+        self.find_all(needle, false).into_iter().next()
     }
 }
