@@ -9,6 +9,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+mod queue_start;
 mod steps;
 
 /// More agent removals than this need --yes.
@@ -652,6 +653,7 @@ impl<'a> Declare<'a> {
     /// agent's record may be dropped.
     fn retire_worktree(&mut self, st: &mut State, n: &str, reports: &IndexMap<String, Option<String>>) -> bool {
         let Some(wt) = st.agent(n).and_then(|r| r.get("worktree")).filter(|w| truthy(w)).cloned() else { return true };
+        self.drop_agent_links(st, n);
         let name = basename(gs(&wt, "path").unwrap_or(""));
         let Some(s) = self.wt_status(&wt) else { return true };
         if s.is_clean() {
@@ -1227,6 +1229,7 @@ if self.sup.coceo.is_none() {
                 }
             }
         }
+        self.start_step();
         self.sup.run_all();
         self.refresh(&mut st, adopt, &before);
         self.loop_removals();
@@ -1244,6 +1247,8 @@ if self.sup.coceo.is_none() {
         self.link_set(&mut st, "skill", skills);
         let subs = self.manifest.subagents();
         self.link_set(&mut st, "subagent", subs);
+        self.agent_subagents_step(&mut st);
+        self.queue_step(&mut st);
         self.hooks_step(&mut st);
         self.keys_step(&mut st);
         self.jobs_step(&mut st);
