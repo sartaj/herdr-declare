@@ -200,7 +200,7 @@ fn boot(c: &Ctx) -> Result<(), String> {
     for (_, p) in &dirs {
         std::fs::create_dir_all(p).map_err(|e| format!("cannot create shared dir {}: {e}", p.display()))?;
     }
-    c.drv.run_detached(&c.decl.name, &hmc::RunOpts { dirs, vnc: c.decl.display == "vnc", network: c.decl.network.clone() }).map_err(|e| e.to_string())?;
+    c.drv.run_detached(&c.decl.name, &hmc::RunOpts { dirs, vnc: c.decl.display == "vnc", vnc_hypervisor: c.decl.display == "vnc-hypervisor", network: c.decl.network.clone() }).map_err(|e| e.to_string())?;
     c.drv.wait_ready(&c.decl.name, Duration::from_secs(300)).map_err(|e| e.to_string())
 }
 

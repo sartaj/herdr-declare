@@ -481,7 +481,7 @@ impl<'a> Declare<'a> {
             // the shared folder lives on the Mac: made if missing, never deleted
             std::fs::create_dir_all(p).map_err(|e| format!("cannot create shared dir {}: {e}", p.display()))?;
         }
-        drv.run_detached(&m.name, &hmc::RunOpts { dirs, vnc: m.display == "vnc", network: m.network.clone() }).map_err(|e| e.to_string())?;
+        drv.run_detached(&m.name, &hmc::RunOpts { dirs, vnc: m.display == "vnc", vnc_hypervisor: m.display == "vnc-hypervisor", network: m.network.clone() }).map_err(|e| e.to_string())?;
         drv.wait_ready(&m.name, Duration::from_secs(300)).map_err(|e| e.to_string())
     }
 

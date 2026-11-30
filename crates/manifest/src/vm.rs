@@ -11,8 +11,8 @@ use crate::raw::loop_name_re;
 type Map_ = IndexMap<Key, Node>;
 
 pub const VM_DRIVERS: [&str; 1] = ["tart"];
-pub const VM_KEYS: [&str; 13] =
-    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi", "guest"];
+pub const VM_KEYS: [&str; 14] =
+    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi", "guest", "ui"];
 const PROVISION_KEYS: [&str; 5] = ["brew", "npm", "run", "herdr", "casks"];
 const GUEST_KEYS: [&str; 9] =
     ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot", "tcc", "browser"];
@@ -25,7 +25,7 @@ pub const TCC_SERVICES: [&str; 8] =
 const SECRETS_KEYS: [&str; 5] = ["provider", "prefix", "names", "env_vars", "files"];
 const MOSHI_KEYS: [&str; 4] = ["pair_token", "hooks", "host_access", "name"];
 const SECRET_PROVIDERS: [&str; 1] = ["gopass"];
-const DISPLAYS: [&str; 2] = ["vnc", "none"];
+const DISPLAYS: [&str; 3] = ["vnc", "vnc-hypervisor", "none"];
 /// Apple's license, and the Virtualization framework, allow two macOS VMs per Mac.
 pub const MAX_MACOS_VMS: usize = 2;
 
@@ -340,7 +340,7 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
     }
     if let Some(d) = m.get(&Key::s("display")) {
         if !d.as_str().is_some_and(|d| DISPLAYS.contains(&d)) {
-            e.push(format!("{wh}: display must be vnc or none"));
+            e.push(format!("{wh}: display must be vnc, vnc-hypervisor or none"));
         }
     }
     if let Some(n) = m.get(&Key::s("network")) {
@@ -399,6 +399,16 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
     }
     if let Some(g) = m.get(&Key::s("guest")) {
         guest_errors(&wh, g, m.get(&Key::s("secrets")), e);
+    }
+    if let Some(u) = m.get(&Key::s("ui")) {
+        let names: Option<Vec<String>> = m
+            .get(&Key::s("secrets"))
+            .filter(|s| s.is_map())
+            .map(|s| s.get("names").and_then(|n| n.as_seq()).map(|s| s.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default());
+        e.extend(crate::ui::parse(&wh, u, names.as_deref()).1);
+        if m.get(&Key::s("display")).and_then(|d| d.as_str()) != Some("vnc-hypervisor") {
+            e.push(format!("{wh}: ui needs display: vnc-hypervisor (the sequences drive the screen over the hypervisor's VNC)"));
+        }
     }
     if let Some(a) = m.get(&Key::s("android")) {
         match a.as_map() {

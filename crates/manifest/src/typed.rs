@@ -169,7 +169,7 @@ pub struct VmDecl {
     pub cpu: Option<u32>,
     pub memory_mb: Option<u64>,
     pub disk_gb: Option<u64>,
-    /// `vnc` or `none` (headless).
+    /// `vnc` (tart --vnc), `vnc-hypervisor` (tart --vnc-experimental, driven by `ui`) or `none` (headless).
     pub display: String,
     /// `nat` (default), `softnet` or `bridged:<interface>`.
     pub network: String,
@@ -179,6 +179,8 @@ pub struct VmDecl {
     pub secrets: Option<VmSecrets>,
     pub moshi: Option<VmMoshi>,
     pub guest: Option<VmGuest>,
+    /// Named UI sequences, in manifest order (needs `display: vnc-hypervisor`).
+    pub ui: Vec<hd_machine::ui::Sequence>,
     pub android_host_emulator: bool,
 }
 
@@ -411,6 +413,7 @@ impl Manifest {
                             target: opt_str(e.get("target")),
                         }).collect()).unwrap_or_default(),
                     }),
+                    ui: s.get("ui").map(|u| crate::ui::parse("", u, None).0).unwrap_or_default(),
                     android_host_emulator: s.get("android").and_then(|a| a.get("emulator")).and_then(|e| e.as_str()) == Some("host"),
                     name,
                 }

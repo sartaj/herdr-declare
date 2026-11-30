@@ -212,7 +212,7 @@ struct MachineDecl {
     memory: Option<String>,
     #[schemars(regex(pattern = r"^[1-9][0-9]*[MG]$"))]
     disk: Option<String>,
-    /// `vnc` or `none`.
+    /// `none` (default, headless), `vnc` (tart --vnc, macOS Screen Sharing) or `vnc-hypervisor` (tart --vnc-experimental: the hypervisor's display, no guest permissions, works before login; needed by `ui`).
     display: Option<String>,
     /// `nat` (default), `softnet` or `bridged:<interface>`, for example `bridged:en0`.
     network: Option<String>,
@@ -225,6 +225,47 @@ struct MachineDecl {
     moshi: Option<MoshiDecl>,
     /// Settings applied inside the VM after provision: hostname, admin password, ssh, screensharing, Claude pre-seed, herdr at boot.
     guest: Option<GuestDecl>,
+    /// Named UI sequences driven from the host over VNC with OCR. Needs `display: vnc-hypervisor`.
+    ui: Option<Map<UiSeqDecl>>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct UiSeqDecl {
+    /// `once` (on `machine up`, until completed once), `always` (every `machine up`) or `manual` (default; only `machine ui`).
+    run: Option<String>,
+    /// Guest shell command: exit 0 means already done, skip the sequence.
+    check: Option<String>,
+    /// Each step is a map with one action and, for the text waits, an optional `timeout`. A `type_secret` must follow a `wait_text` or `click_text`.
+    steps: Vec<UiStepDecl>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct UiStepDecl {
+    /// A URL, bundle id or app path, opened in the guest with `open`.
+    open: Option<String>,
+    /// Wait until this text (case-insensitive substring, read by OCR) is on screen.
+    wait_text: Option<String>,
+    /// Wait for this text, then click its center.
+    click_text: Option<String>,
+    /// `enter`, `tab`, `esc`, `cmd+a`, ...
+    key: Option<String>,
+    /// A literal, non-secret text (printable ASCII).
+    #[serde(rename = "type")]
+    type_text: Option<String>,
+    /// A name from `secrets.names`, typed from the Mac's gopass. Never logged.
+    type_secret: Option<String>,
+    /// `2s`, `500ms`, `1m`.
+    wait: Option<String>,
+    /// Sent with `moshi-hook notify` in the guest when moshi is declared, else printed.
+    notify: Option<String>,
+    /// Succeed as soon as any of these texts is on screen.
+    expect_text_any: Option<Vec<String>>,
+    /// For the text waits, default 60s.
+    timeout: Option<String>,
 }
 
 #[derive(JsonSchema, Deserialize)]
