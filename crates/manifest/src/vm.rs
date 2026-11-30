@@ -1,0 +1,260 @@
+//! Declared VMs ("machines"): the top-level `machines:` key and `machine:` on agents.
+//! Not to be confused with `machine.rs`, which is the host the manifest loads on.
+use indexmap::IndexMap;
+use regex::Regex;
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+use crate::node::{Key, Node, NodeKind};
+use crate::raw::loop_name_re;
+
+type Map_ = IndexMap<Key, Node>;
+
+pub const VM_DRIVERS: [&str; 1] = ["tart"];
+pub const VM_KEYS: [&str; 10] =
+    ["driver", "image", "cpu", "memory", "disk", "display", "dirs", "provision", "secrets", "android"];
+const PROVISION_KEYS: [&str; 4] = ["brew", "npm", "run", "herdr"];
+const SECRETS_KEYS: [&str; 5] = ["provider", "prefix", "names", "env_vars", "files"];
+const SECRET_PROVIDERS: [&str; 1] = ["gopass"];
+const DISPLAYS: [&str; 2] = ["vnc", "none"];
+/// Apple's license, and the Virtualization framework, allow two macOS VMs per Mac.
+pub const MAX_MACOS_VMS: usize = 2;
+
+fn size_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^[1-9][0-9]*[MG]$").unwrap())
+}
+fn secret_name_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").unwrap())
+}
+fn env_name_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap())
+}
+fn prefix_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$").unwrap())
+}
+
+fn unknown(wh: &str, d: &Map_, allowed: &[&str]) -> Vec<String> {
+    let mut ks: Vec<&Key> = d.keys().filter(|k| !k.as_str().is_some_and(|s| allowed.contains(&s))).collect();
+    ks.sort_by_key(|k| k.py_str());
+    ks.into_iter().map(|k| format!("{wh}: unknown key {}", k.repr())).collect()
+}
+
+fn str_list(wh: &str, what: &str, n: &Node, e: &mut Vec<String>) {
+    match n.as_seq() {
+        Some(s) if s.iter().all(|x| matches!(&x.kind, NodeKind::Str(t) if !t.trim().is_empty())) => {}
+        _ => e.push(format!("{wh}: {what} must be a list of non-empty strings")),
+    }
+}
+
+/// The agent's effective `permission_mode`: its own, else `defaults.launch`.
+fn effective_mode(doc: &Node, spec: Option<&Map_>) -> Option<String> {
+    let own = spec.and_then(|s| s.get(&Key::s("permission_mode"))).and_then(|n| n.as_str());
+    own.or_else(|| doc.get("defaults")?.get("launch")?.get("permission_mode")?.as_str()).map(String::from)
+}
+
+fn secrets_errors(wh: &str, n: &Node, e: &mut Vec<String>) {
+    let Some(m) = n.as_map() else {
+        e.push(format!("{wh}: secrets must be a map"));
+        return;
+    };
+    e.extend(unknown(&format!("{wh}: secrets"), m, &SECRETS_KEYS));
+    if let Some(p) = m.get(&Key::s("provider")) {
+        if !p.as_str().is_some_and(|p| SECRET_PROVIDERS.contains(&p)) {
+            e.push(format!("{wh}: secrets provider must be one of {}, got {}", SECRET_PROVIDERS.join(", "), p.repr()));
+        }
+    }
+    if let Some(p) = m.get(&Key::s("prefix")) {
+        if !p.as_str().is_some_and(|p| prefix_re().is_match(p) && !p.contains("..") && !p.ends_with('/')) {
+            e.push(format!("{wh}: secrets prefix must be a store path like herdr-vm/name"));
+        }
+    }
+    let mut listed: HashSet<String> = HashSet::new();
+    match m.get(&Key::s("names")) {
+        None => {}
+        Some(n) => match n.as_seq() {
+            None => e.push(format!("{wh}: secrets names must be a list of secret names")),
+            Some(s) => {
+                for x in s {
+                    match x.as_str() {
+                        Some(t) if secret_name_re().is_match(t) => {
+                            if !listed.insert(t.to_string()) {
+                                e.push(format!("{wh}: secrets names lists {t} twice"));
+                            }
+                        }
+                        _ => e.push(format!("{wh}: secrets name {} must be letters, digits, . _ -", x.repr())),
+                    }
+                }
+            }
+        },
+    }
+    for (key, key_ok) in [("env_vars", true), ("files", false)] {
+        let Some(n) = m.get(&Key::s(key)) else { continue };
+        let Some(em) = n.as_map() else {
+            e.push(format!("{wh}: secrets {key} must be a map"));
+            continue;
+        };
+        for (k, v) in em {
+            let ks = k.py_str();
+            if key_ok {
+                if !k.as_str().is_some_and(|s| env_name_re().is_match(s)) {
+                    e.push(format!("{wh}: secrets env var {ks} is not a valid name"));
+                }
+            } else if !k.as_str().is_some_and(|s| (s.starts_with("~/") || s.starts_with('/')) && !s.contains("..") && !s.contains('\n')) {
+                e.push(format!("{wh}: secrets file {ks} must be an absolute guest path or start with ~/"));
+            }
+            match v.as_str() {
+                Some(s) if listed.contains(s) => {}
+                Some(s) => e.push(format!("{wh}: secrets {key} {ks} uses {s}, which is not listed under names")),
+                None => e.push(format!("{wh}: secrets {key} {ks} must name a secret")),
+            }
+        }
+    }
+}
+
+fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
+    let nm = name.py_str();
+    if !name.as_str().is_some_and(|s| loop_name_re().is_match(s)) {
+        e.push(format!("machine {}: name must be letters, digits, . _ -", name.repr()));
+        return;
+    }
+    let wh = format!("machine {nm}");
+    let Some(m) = spec.as_map() else {
+        e.push(format!("{wh}: must be a map"));
+        return;
+    };
+    e.extend(unknown(&wh, m, &VM_KEYS));
+    if let Some(d) = m.get(&Key::s("driver")) {
+        if !d.as_str().is_some_and(|d| VM_DRIVERS.contains(&d)) {
+            e.push(format!("{wh}: unknown driver {} (known: {})", d.repr(), VM_DRIVERS.join(", ")));
+        }
+    }
+    match m.get(&Key::s("image")) {
+        Some(n) if matches!(&n.kind, NodeKind::Str(s) if !s.trim().is_empty() && !s.chars().any(char::is_whitespace)) => {}
+        _ => e.push(format!("{wh}: image must be a non-empty string without spaces")),
+    }
+    if let Some(c) = m.get(&Key::s("cpu")) {
+        if !c.as_i64().is_some_and(|c| (1..=64).contains(&c)) {
+            e.push(format!("{wh}: cpu must be an integer from 1 to 64"));
+        }
+    }
+    for k in ["memory", "disk"] {
+        if let Some(c) = m.get(&Key::s(k)) {
+            if !c.as_str().is_some_and(|s| size_re().is_match(s)) {
+                e.push(format!("{wh}: {k} must look like 24G or 8192M"));
+            }
+        }
+    }
+    if let Some(d) = m.get(&Key::s("display")) {
+        if !d.as_str().is_some_and(|d| DISPLAYS.contains(&d)) {
+            e.push(format!("{wh}: display must be vnc or none"));
+        }
+    }
+    if let Some(d) = m.get(&Key::s("dirs")) {
+        match d.as_map() {
+            None => e.push(format!("{wh}: dirs must be a map of share name to host path")),
+            Some(dm) => {
+                for (k, v) in dm {
+                    if !k.as_str().is_some_and(|s| loop_name_re().is_match(s)) {
+                        e.push(format!("{wh}: dirs name {} must be letters, digits, . _ -", k.repr()));
+                    }
+                    if !matches!(&v.kind, NodeKind::Str(s) if !s.trim().is_empty() && !s.contains(':')) {
+                        e.push(format!("{wh}: dirs {} must be a host path (no colons)", k.py_str()));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(p) = m.get(&Key::s("provision")) {
+        match p.as_map() {
+            None => e.push(format!("{wh}: provision must be a map")),
+            Some(pm) => {
+                e.extend(unknown(&format!("{wh}: provision"), pm, &PROVISION_KEYS));
+                for k in ["brew", "npm", "run"] {
+                    if let Some(n) = pm.get(&Key::s(k)) {
+                        str_list(&wh, &format!("provision {k}"), n, e);
+                    }
+                }
+                if let Some(h) = pm.get(&Key::s("herdr")) {
+                    if h.as_bool().is_none() {
+                        e.push(format!("{wh}: provision herdr must be true or false"));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(s) = m.get(&Key::s("secrets")) {
+        secrets_errors(&wh, s, e);
+    }
+    if let Some(a) = m.get(&Key::s("android")) {
+        match a.as_map() {
+            None => e.push(format!("{wh}: android must be a map")),
+            Some(am) => {
+                e.extend(unknown(&format!("{wh}: android"), am, &["emulator"]));
+                if am.get(&Key::s("emulator")).is_some_and(|x| x.as_str() != Some("host")) {
+                    e.push(format!("{wh}: android emulator must be host"));
+                }
+            }
+        }
+    }
+}
+
+/// Errors in `machines:` and in each agent's `machine:`; empty when neither is used.
+pub fn vm_errors(doc: &Node, agents: &Map_) -> Vec<String> {
+    let mut e = Vec::new();
+    let mut declared: HashSet<String> = HashSet::new();
+    if let Some(ms) = doc.get("machines") {
+        match ms.as_map() {
+            None if ms.is_null() => {}
+            None => e.push("machines must be a map of name to machine".into()),
+            Some(mm) => {
+                for (n, spec) in mm {
+                    vm_one(n, spec, &mut e);
+                    declared.insert(n.py_str());
+                }
+                // every driver today is macOS; the cap counts them all
+                if mm.len() > MAX_MACOS_VMS {
+                    e.push(format!(
+                        "machines: {} macOS machines declared, at most {MAX_MACOS_VMS} are allowed per Mac (Apple license)",
+                        mm.len()
+                    ));
+                }
+            }
+        }
+    }
+    let machine_of = |spec: &Node| -> Option<String> { spec.get("machine").and_then(|n| n.as_str()).map(String::from) };
+    for (n, spec) in agents {
+        let nm = n.py_str();
+        let sm = spec.as_map();
+        let mach = sm.and_then(|_| machine_of(spec));
+        if let Some(mv) = sm.and_then(|m| m.get(&Key::s("machine"))) {
+            match mv.as_str() {
+                None => e.push(format!("agent {nm}: machine must be a machine name")),
+                Some(t) if !declared.contains(t) => e.push(format!("agent {nm}: machine {t} is not declared under machines")),
+                Some(_) => {}
+            }
+            if let Some(m) = sm {
+                if m.get(&Key::s("builtin")).and_then(|b| b.as_bool()) == Some(true) {
+                    e.push(format!("agent {nm}: a built-in agent runs on the host, it cannot have a machine"));
+                }
+            }
+        }
+        if mach.is_none() && effective_mode(doc, sm).as_deref() == Some("bypassPermissions") {
+            e.push(format!("agent {nm}: permission_mode bypassPermissions is only allowed on agents with a machine (the VM is the sandbox)"));
+        }
+        // an agent and its manager live in the same herdr: both on one machine, or both on the host
+        if let Some(rt) = sm.and_then(|m| m.get(&Key::s("reports_to"))).and_then(|r| r.as_str()) {
+            if let Some((_, ps)) = agents.iter().find(|(k, _)| k.as_str() == Some(rt)) {
+                let pm = machine_of(ps);
+                if pm != mach {
+                    let show = |m: &Option<String>| m.as_deref().map_or("the host".to_string(), |m| format!("machine {m}"));
+                    e.push(format!("agent {nm}: runs on {} but reports to {rt} on {}", show(&mach), show(&pm)));
+                }
+            }
+        }
+    }
+    e
+}

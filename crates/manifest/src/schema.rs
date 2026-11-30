@@ -79,6 +79,68 @@ struct Agent {
     merged_from: Option<Vec<String>>,
     /// Names declared under `subagents`.
     subagents: Option<Vec<String>>,
+    /// A machine declared under `machines`: the agent runs in that VM's herdr.
+    machine: Option<String>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Provision {
+    /// Homebrew formulae, installed once per new VM.
+    brew: Option<Vec<String>>,
+    /// Global npm packages.
+    npm: Option<Vec<String>>,
+    /// Shell commands, run in order.
+    run: Option<Vec<String>>,
+    /// Install herdr and build herdr-declare inside the VM.
+    herdr: Option<bool>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct VmSecretsDecl {
+    /// `gopass`.
+    provider: Option<String>,
+    /// Sub-store path, default `herdr-vm/<machine>`.
+    prefix: Option<String>,
+    /// Every secret this VM may read.
+    names: Option<Vec<String>>,
+    /// env var -> secret name (must be in `names`).
+    env_vars: Option<Map<String>>,
+    /// guest path -> secret name (must be in `names`).
+    files: Option<Map<String>>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct AndroidDecl {
+    /// `host`: adb server on the Mac.
+    emulator: Option<String>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct MachineDecl {
+    /// `tart`. At most 2 macOS machines per Mac.
+    driver: Option<String>,
+    image: String,
+    cpu: Option<u32>,
+    /// `24G` or `8192M`.
+    #[schemars(regex(pattern = r"^[1-9][0-9]*[MG]$"))]
+    memory: Option<String>,
+    #[schemars(regex(pattern = r"^[1-9][0-9]*[MG]$"))]
+    disk: Option<String>,
+    /// `vnc` or `none`.
+    display: Option<String>,
+    /// share name -> host path, mounted at /Volumes/My Shared Files/<name>.
+    dirs: Option<Map<String>>,
+    provision: Option<Provision>,
+    secrets: Option<VmSecretsDecl>,
+    android: Option<AndroidDecl>,
 }
 
 #[derive(JsonSchema, Deserialize)]
@@ -290,6 +352,8 @@ struct ManifestSchema {
     channels: Option<Map<Value>>,
     brain: Option<Map<Value>>,
     plugins: Option<Map<Value>>,
+    /// Declared macOS VMs (docker-compose style).
+    machines: Option<Map<MachineDecl>>,
 }
 
 /// The manifest JSON Schema.

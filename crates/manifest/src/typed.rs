@@ -43,6 +43,8 @@ pub struct AgentDecl {
     pub subagents: Vec<String>,
     pub renamed_from: Vec<String>,
     pub merged_from: Vec<String>,
+    /// The declared VM this agent runs in (reconciled by that VM's own herdr), or None for the host.
+    pub machine: Option<String>,
     /// The agent's manifest block as JSON.
     pub spec: Value,
 }
@@ -84,6 +86,60 @@ pub struct PluginDecl {
     pub id: Option<String>,
     pub min_herdr_version: Option<String>,
     pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct VmProvision {
+    pub brew: Vec<String>,
+    pub npm: Vec<String>,
+    pub run: Vec<String>,
+    pub herdr: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct VmSecrets {
+    pub provider: String,
+    /// Store path of the VM's sub-store, `herdr-vm/<machine>` by default.
+    pub prefix: String,
+    pub names: Vec<String>,
+    /// env var -> secret name.
+    pub env_vars: IndexMap<String, String>,
+    /// guest file path -> secret name.
+    pub files: IndexMap<String, String>,
+}
+
+/// A declared VM. Not `Machine`: that is the host the manifest loads on.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct VmDecl {
+    pub name: String,
+    pub driver: String,
+    pub image: String,
+    pub cpu: Option<u32>,
+    pub memory_mb: Option<u64>,
+    pub disk_gb: Option<u64>,
+    /// `vnc` or `none` (headless).
+    pub display: String,
+    /// share name -> host path (`~` expanded by the consumer).
+    pub dirs: IndexMap<String, String>,
+    pub provision: VmProvision,
+    pub secrets: Option<VmSecrets>,
+    pub android_host_emulator: bool,
+}
+
+/// `24G` / `8192M` in MB.
+fn size_mb(s: &str) -> Option<u64> {
+    let n: u64 = s.get(..s.len().checked_sub(1)?)?.parse().ok()?;
+    match s.chars().last()? {
+        'G' => Some(n * 1024),
+        'M' => Some(n),
+        _ => None,
+    }
+}
+
+fn str_map(n: Option<&Node>) -> IndexMap<String, String> {
+    n.and_then(|n| n.as_map())
+        .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.py_str(), v.to_string()))).collect())
+        .unwrap_or_default()
 }
 
 /// A parsed, validated manifest.
@@ -128,6 +184,7 @@ impl Manifest {
     pub fn hierarchy(&self) -> IndexMap<String, Option<String>> {
         self.map("agents")
             .into_iter()
+            .filter(|(_, s)| s.get("machine").is_none())
             .map(|(n, s)| (n, opt_str(s.get("reports_to"))))
             .collect()
     }
@@ -154,6 +211,7 @@ impl Manifest {
                 subagents: strs(s.get("subagents")),
                 renamed_from: strs(s.get("renamed_from")),
                 merged_from: strs(s.get("merged_from")),
+                machine: opt_str(s.get("machine")),
                 spec: s.to_value(),
             })
             .collect()
@@ -235,6 +293,40 @@ impl Manifest {
                 label: opt_str(s.get("label")),
                 bootstrap_only: s.get("bootstrap_only").and_then(|b| b.as_bool()).unwrap_or(false),
                 touches: strs(s.get("touches")),
+            })
+            .collect()
+    }
+
+    /// Declared VMs, in manifest order.
+    pub fn machines(&self) -> Vec<VmDecl> {
+        self.map("machines")
+            .into_iter()
+            .map(|(name, s)| {
+                let p = s.get("provision");
+                VmDecl {
+                    driver: opt_str(s.get("driver")).unwrap_or_else(|| "tart".into()),
+                    image: opt_str(s.get("image")).unwrap_or_default(),
+                    cpu: s.get("cpu").and_then(|c| c.as_i64()).map(|c| c as u32),
+                    memory_mb: opt_str(s.get("memory")).and_then(|m| size_mb(&m)),
+                    disk_gb: opt_str(s.get("disk")).and_then(|m| size_mb(&m)).map(|mb| mb.div_ceil(1024)),
+                    display: opt_str(s.get("display")).unwrap_or_else(|| "none".into()),
+                    dirs: str_map(s.get("dirs")),
+                    provision: VmProvision {
+                        brew: strs(p.and_then(|p| p.get("brew"))),
+                        npm: strs(p.and_then(|p| p.get("npm"))),
+                        run: strs(p.and_then(|p| p.get("run"))),
+                        herdr: p.and_then(|p| p.get("herdr")).and_then(|b| b.as_bool()).unwrap_or(false),
+                    },
+                    secrets: s.get("secrets").filter(|x| x.is_map()).map(|x| VmSecrets {
+                        provider: opt_str(x.get("provider")).unwrap_or_else(|| "gopass".into()),
+                        prefix: opt_str(x.get("prefix")).unwrap_or_else(|| format!("herdr-vm/{name}")),
+                        names: strs(x.get("names")),
+                        env_vars: str_map(x.get("env_vars")),
+                        files: str_map(x.get("files")),
+                    }),
+                    android_host_emulator: s.get("android").and_then(|a| a.get("emulator")).and_then(|e| e.as_str()) == Some("host"),
+                    name,
+                }
             })
             .collect()
     }

@@ -16,10 +16,10 @@ use crate::raw::{
 pub const DECLARED_DIR: &str = ".herdr-declared";
 const MANIFEST_VERSION: i64 = 1;
 
-const MANIFEST_TOP: [&str; 19] = [
+const MANIFEST_TOP: [&str; 20] = [
     "version", "workspace", "defaults", "agents", "skills", "loops", "schedules", "keepalive", "runtime",
     "subagents", "approval_policies", "worlds", "plugin", "keys", "jobs", "queue", "channels", "brain",
-    "plugins",
+    "plugins", "machines",
 ];
 const MANIFEST_DEFAULTS_AGENT: [&str; 3] = ["base", "lead", "state_file"];
 const MANIFEST_LOOP_KEYS: [&str; 4] = ["agent", "every", "skill", "enabled"];
@@ -41,7 +41,7 @@ pub const DEFAULT_EXTRA_TOOLS: [&str; 1] = ["ScheduleWakeup"];
 
 fn manifest_agent_keys() -> Vec<&'static str> {
     let mut v: Vec<&str> = AGENT_KEYS.iter().copied().filter(|k| *k != "name").collect();
-    v.extend(["every", "reports_to", "skills", "renamed_from", "merged_from", "subagents"]);
+    v.extend(["every", "reports_to", "skills", "renamed_from", "merged_from", "subagents", "machine"]);
     v
 }
 
@@ -484,6 +484,7 @@ pub fn manifest_errors(doc: &Node, root: &Path) -> Vec<String> {
     }
 
     e.extend(new_key_errors(doc, root, agents, skills));
+    e.extend(crate::vm::vm_errors(doc, agents));
 
     let mut parents: IndexMap<Key, Option<String>> = IndexMap::new();
     let akeys = manifest_agent_keys();
@@ -838,6 +839,10 @@ fn try_manifest_to_raw(doc: &Node) -> Result<Map<String, Value>, Raises> {
     let mut out = Vec::new();
     if let Some(am) = truthy_map(dm.get(&Key::s("agents")))? {
         for (name, spec) in am {
+            // an agent with a machine runs in that VM's herdr; the host-side raw dict never sees it
+            if spec.get("machine").is_some_and(|m| m.as_str().is_some()) {
+                continue;
+            }
             let mut spec: Map<String, Value> = if spec.is_null() || !spec.truthy() {
                 Map::new()
             } else {
@@ -939,10 +944,10 @@ pub fn validate_manifest(doc: &Node, root: &Path) -> Vec<String> {
 
 /// Does the doc carry any of the new (Phase 0) keys?
 pub fn has_new_keys(doc: &Node) -> bool {
-    const TOP: [&str; 10] =
-        ["subagents", "approval_policies", "worlds", "plugin", "keys", "jobs", "queue", "channels", "brain", "plugins"];
+    const TOP: [&str; 11] =
+        ["subagents", "approval_policies", "worlds", "plugin", "keys", "jobs", "queue", "channels", "brain", "plugins", "machines"];
     TOP.iter().any(|k| doc.get(k).is_some())
         || doc.get("agents").and_then(|a| a.as_map()).is_some_and(|m| {
-            m.values().any(|s| ["renamed_from", "merged_from", "subagents"].iter().any(|k| s.get(k).is_some()))
+            m.values().any(|s| ["renamed_from", "merged_from", "subagents", "machine"].iter().any(|k| s.get(k).is_some()))
         })
 }

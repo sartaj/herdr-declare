@@ -8,6 +8,7 @@ mod pyfmt;
 mod raw;
 mod schema;
 mod typed;
+mod vm;
 mod yaml;
 
 pub use machine::{
@@ -20,8 +21,9 @@ pub use pyfmt::{py_repr, py_str_repr};
 pub use raw::validate_raw;
 pub use schema::json_schema;
 pub use typed::{
-    read_manifest, AgentDecl, ApprovalPolicy, Job, KeyBinding, Manifest, Mode, PluginDecl, TierRules, World,
+    read_manifest, AgentDecl, ApprovalPolicy, VmDecl, VmProvision, VmSecrets, Job, KeyBinding, Manifest, Mode, PluginDecl, TierRules, World,
 };
+pub use vm::{MAX_MACOS_VMS, VM_DRIVERS};
 pub use yaml::{load_doc, load_str};
 
 /// The internal dict, as `serde_json::Value` (insertion ordered).
