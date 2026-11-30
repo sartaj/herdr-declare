@@ -4,7 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 libc = { workspace = true }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
+des = "0.8"
+png = "0.18"

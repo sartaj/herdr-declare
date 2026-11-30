@@ -92,6 +92,60 @@ Each key is an idempotent stage that runs after provision and secrets, in this f
 
 With `moshi.host_access: true`, when `moshi-hook host setup` returns a one-time link it is sent to the Moshi inbox from the guest (`moshi-hook notify --strict`) and shown as a QR code opened on the Mac (`qrencode` if installed, else built in). The run then waits until the link expires for the claim. If it expires, a message says so, the stage stays pending and `machine up` still succeeds; the next run issues a fresh link. The link itself is never printed.
 
+### UI automation (`display: vnc-hypervisor` and `ui:`)
+
+Some screens inside a guest, such as Apple's sign-in panes, expose no accessibility tree, and scripting keystrokes from inside the guest runs into privacy prompts. `ui:` drives them from the Mac instead, the way Packer's tart builder types a `boot_command`: over VNC, as raw key and pointer events, reading the screen back with OCR.
+
+- `display: vnc-hypervisor` starts the VM with `tart run --no-graphics --vnc-experimental`. That VNC server is Virtualization.framework's own: it needs no permission inside the guest and works before login. Tart prints `vnc://:<password>@127.0.0.1:<port>` (new password and port on every boot); herdr-declare keeps it in `.herdr-declared/machines/<name>/vnc.json` (mode 0600, directory 0700) and blanks the password in `run.log`. The password is never printed. Restart the machine (`down`, then `up`) after changing `display`.
+- `machine screenshot <name>` uses that display when there is one (it works at the login window), else `screencapture` in the guest.
+- The Mac needs Xcode's command line tools: the OCR helper (macOS Vision, `VNRecognizeTextRequest`) is compiled once with `swiftc` into `~/Library/Caches/herdr-declare/`.
+
+`ui:` is a map of named sequences. Each has `run` (`once` on `machine up` until it completed once, `always` on every `machine up`, `manual` the default: only `machine ui`), an optional `check` (a guest shell command; exit 0 means already done, the sequence is skipped) and `steps`. A step is a map with one action:
+
+| Step | What it does |
+| --- | --- |
+| `open: <url or bundle id or app path>` | `open` in the guest (`open -b` for a bundle id). |
+| `wait_text: "<text>"` | Polls the screen every 2s until the text (case-insensitive substring) is seen. `timeout: 90s` (default 60s). |
+| `click_text: "<text>"` | Waits for the text like `wait_text`, then clicks the center of the matched words. |
+| `key: enter` | A key or chord: `enter`, `tab`, `esc`, `space`, `backspace`, `delete`, arrows, `home`, `end`, `pageup`, `pagedown`, `f1` to `f12`, a character, with `cmd+`, `ctrl+`, `alt+` (Option), `shift+`, for example `cmd+a`. |
+| `type: "<text>"` | Literal, non-secret printable ASCII. |
+| `type_secret: <name>` | A name from `secrets.names`, read from the Mac's gopass at `<prefix>/<name>` and typed. Never logged, never in argv, never echoed in an error. Must come right after a `wait_text` or `click_text` step; `validate` rejects it otherwise, so a secret is only typed once the expected screen has been seen. |
+| `wait: 2s` | Sleeps (`500ms`, `2s`, `1m`). |
+| `notify: "<message>"` | Sent with `moshi-hook notify` in the guest when `moshi` is declared, else printed. |
+| `expect_text_any: [a, b]` | Succeeds as soon as any text is on screen; fails after `timeout` (default 60s). |
+
+When a wait fails, the sequence stops with a message naming the step and a screenshot is saved (mode 0600) under `.herdr-declared/machines/<name>/shots/`. Sequences are run with `herdr-declare machine ui <machine> <sequence>` (`--force` ignores `check`); `machine up` runs the `once` ones not yet recorded in `state.json` and the `always` ones, after the guest stages; `plan` lists the pending ones. `ui` needs `display: vnc-hypervisor`.
+
+Example: sign in to an Apple Account in System Settings, with the Apple ID and password kept in gopass and an approval on the phone.
+
+```yaml
+machines:
+  dev:
+    image: ghcr.io/cirruslabs/macos-tahoe-xcode:latest
+    display: vnc-hypervisor
+    secrets:
+      provider: gopass
+      names: [icloud-id, icloud-password]
+    ui:
+      apple-account:
+        run: manual
+        check: "defaults read MobileMeAccounts Accounts 2>/dev/null | grep -q AccountID"
+        steps:
+        - open: x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings
+        - wait_text: "Email or Phone Number"
+        - click_text: "Email or Phone Number"
+        - type_secret: icloud-id
+        - key: enter
+        - wait_text: "Password"
+        - type_secret: icloud-password
+        - key: enter
+        - notify: "Approve the Apple sign-in on your phone"
+        - expect_text_any: ["Apple Account", "iCloud"]
+          timeout: 180s
+```
+
+This sequence is documentation: it has not been run against a real Apple Account, and the pane's wording changes between macOS releases.
+
 ## License
 
 MIT

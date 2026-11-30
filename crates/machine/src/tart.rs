@@ -58,7 +58,8 @@ impl Tart {
 }
 
 fn tail(s: &str) -> String {
-    let t = s.trim();
+    let red = crate::vnc_info::redact(s);
+    let t = red.trim();
     let lines: Vec<&str> = t.lines().collect();
     lines[lines.len().saturating_sub(6)..].join(" | ")
 }
@@ -126,6 +127,12 @@ impl Driver for Tart {
         if o.vnc {
             args.push("--vnc".into());
         }
+        if o.vnc_hypervisor {
+            args.push("--vnc-experimental".into());
+            // a stale file from an earlier boot would point at a dead port
+            let _ = std::fs::remove_file(self.vnc_file(vm));
+            let _ = std::fs::remove_file(self.log_path(vm));
+        }
         if let Some(i) = o.network.strip_prefix("bridged:") {
             args.push(format!("--net-bridged={i}"));
         } else if o.network == "softnet" {
@@ -139,6 +146,9 @@ impl Driver for Tart {
         let log = self.log_path(vm);
         let pid = proc::spawn_detached(&argv, &log)?;
         let _ = std::fs::write(log.with_file_name("run.pid"), format!("{pid}\n"));
+        if o.vnc_hypervisor {
+            self.capture_vnc(vm, Duration::from_secs(60))?;
+        }
         Ok(())
     }
 
@@ -193,6 +203,12 @@ impl Driver for Tart {
     }
 
     fn screenshot(&self, vm: &str) -> Result<Vec<u8>> {
+        // the hypervisor display, when the machine has one: works before login and needs no guest permission
+        if self.vnc_file(vm).is_file()
+            && let Ok(png) = self.vnc(vm).and_then(|mut v| v.screenshot_png())
+        {
+            return Ok(png);
+        }
         let shot: Vec<String> = ["screencapture", "-x", GUEST_SHOT].map(String::from).to_vec();
         let o = self.exec(vm, &shot, None, Duration::from_secs(60))?;
         if !o.ok() {
@@ -240,6 +256,48 @@ impl Driver for Tart {
 }
 
 impl Tart {
+    /// `<state dir>/machines/<vm>/`.
+    pub fn vm_dir(&self, vm: &str) -> PathBuf {
+        self.state_dir.join("machines").join(vm)
+    }
+
+    /// Where the hypervisor VNC address and password are kept (0600).
+    pub fn vnc_file(&self, vm: &str) -> PathBuf {
+        self.vm_dir(vm).join("vnc.json")
+    }
+
+    /// The saved hypervisor VNC address, or why there is none.
+    pub fn vnc_info(&self, vm: &str) -> Result<crate::vnc_info::VncInfo> {
+        crate::vnc_info::load(&self.vnc_file(vm)).ok_or_else(|| {
+            Error::msg(format!("{vm} has no hypervisor VNC display: declare display: vnc-hypervisor and restart the machine (down, then up)"))
+        })
+    }
+
+    /// A connection to the hypervisor VNC display of `vm`.
+    pub fn vnc(&self, vm: &str) -> Result<crate::vnc::Vnc> {
+        let i = self.vnc_info(vm)?;
+        crate::vnc::Vnc::connect(&i.host, i.port, &i.password)
+    }
+
+    /// After `tart run --vnc-experimental`: read the `vnc://:<password>@host:port` line from the run log, keep it in
+    /// `vnc.json` (0600, dir 0700), and blank the password in the log so it is not left lying around.
+    fn capture_vnc(&self, vm: &str, timeout: Duration) -> Result<()> {
+        let log = self.log_path(vm);
+        let t0 = Instant::now();
+        loop {
+            if let Some((info, at, len)) = std::fs::read(&log).ok().and_then(|b| crate::vnc_info::find_in_log(&b)) {
+                crate::vnc_info::save(&self.vnc_file(vm), &info)?;
+                crate::vnc_info::blank_in_file(&log, at, len);
+                return Ok(());
+            }
+            if t0.elapsed() > timeout {
+                let l = std::fs::read_to_string(&log).unwrap_or_default();
+                return Err(Error::Timeout(format!("tart printed no VNC address within {}s; run log tail: {}", timeout.as_secs(), tail(&l))));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
     /// An interactive login shell in the guest, on our terminal. The guest shell's exit code.
     pub fn shell(&self, vm: &str) -> Result<i32> {
         let argv = vec![self.bin.clone(), "exec".into(), "-i".into(), "-t".into(), vm.into(), "/bin/zsh".into(), "-l".into()];

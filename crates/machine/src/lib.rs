@@ -9,7 +9,11 @@ pub mod proc;
 pub mod qr;
 pub mod provision;
 pub mod secrets;
+pub mod ocr;
 pub mod tart;
+pub mod vnc_info;
+pub mod ui;
+pub mod vnc;
 
 pub use proc::Out;
 pub use tart::Tart;
@@ -63,6 +67,9 @@ pub struct RunOpts {
     pub dirs: Vec<(String, PathBuf)>,
     /// Show a VNC server instead of staying fully headless.
     pub vnc: bool,
+    /// Serve the display from the hypervisor (`tart run --vnc-experimental`): no guest permissions, works before
+    /// login. The URL and password are kept in a 0600 file for the ui runner, never printed.
+    pub vnc_hypervisor: bool,
     /// `nat`, `softnet` or `bridged:<interface>`.
     pub network: String,
 }

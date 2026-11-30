@@ -481,8 +481,22 @@ impl<'a> Declare<'a> {
             // the shared folder lives on the Mac: made if missing, never deleted
             std::fs::create_dir_all(p).map_err(|e| format!("cannot create shared dir {}: {e}", p.display()))?;
         }
-        drv.run_detached(&m.name, &hmc::RunOpts { dirs, vnc: m.display == "vnc", network: m.network.clone() }).map_err(|e| e.to_string())?;
+        drv.run_detached(&m.name, &hmc::RunOpts { dirs, vnc: m.display == "vnc", vnc_hypervisor: m.display == "vnc-hypervisor", network: m.network.clone() }).map_err(|e| e.to_string())?;
         drv.wait_ready(&m.name, Duration::from_secs(300)).map_err(|e| e.to_string())
+    }
+
+    /// `plan` lines for the `ui` sequences that `machine up` would run: `once` ones not yet recorded, `always` ones.
+    fn say_ui_pending(&mut self, m: &VmDecl, rec: Option<&Value>, running: bool) {
+        for s in &m.ui {
+            let pending = match s.run {
+                hmc::ui::RunMode::Once => rec.and_then(|r| r.get("ui")).and_then(|u| u.get(&s.name)).is_none(),
+                hmc::ui::RunMode::Always => true,
+                hmc::ui::RunMode::Manual => false,
+            };
+            if pending && running {
+                self.say("~", &format!("machine {} ui: {} ({}, runs on machine up)", m.name, s.name, s.run.as_str()));
+            }
+        }
     }
 
     fn machine_record(m: &VmDecl, provisioned: Vec<String>, origin: &str, now: i64) -> Value {
@@ -551,6 +565,7 @@ impl<'a> Declare<'a> {
             let info = info.expect("checked");
             let Some(rec) = rec else {
                 self.say("=", &format!("adopt machine {} (a tart VM of that name exists)", m.name));
+                self.say_ui_pending(m, None, info.running);
                 if self.apply {
                     // an adopted VM was set up by hand: its provision is taken as done
                     let done: Vec<String> = steps.iter().map(|s| s.id.clone()).collect();
@@ -628,6 +643,7 @@ impl<'a> Declare<'a> {
             if need_moshi && info.running {
                 self.say("~", &format!("machine {} moshi (pair, hooks, service)", m.name));
             }
+            self.say_ui_pending(m, Some(&rec), info.running);
             if !self.apply {
                 continue;
             }

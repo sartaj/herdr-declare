@@ -8,6 +8,7 @@ mod pyfmt;
 mod raw;
 mod schema;
 mod typed;
+mod ui;
 mod vm;
 mod yaml;
 

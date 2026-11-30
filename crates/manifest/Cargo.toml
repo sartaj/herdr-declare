@@ -13,3 +13,4 @@ fancy-regex = { workspace = true }
 regex = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
+hd-machine = { path = "../machine" }
