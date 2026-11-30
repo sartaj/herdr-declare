@@ -194,9 +194,8 @@ fn open_argv(target: &str) -> Vec<String> {
     let is_bundle_id = !target.contains('/') && !target.contains(':') && target.contains('.') && !target.ends_with(".app");
     if is_bundle_id {
         vec!["open".into(), "-b".into(), target.into()]
-    } else if target.contains("://") || (target.contains(':') && !target.starts_with('/')) {
-        vec!["open".into(), target.into()]
-    } else if target.starts_with('/') || target.starts_with("~/") {
+    } else if target.contains(':') || target.starts_with('/') || target.starts_with("~/") {
+        // a URL (any scheme) or a path
         vec!["open".into(), target.into()]
     } else {
         vec!["open".into(), "-a".into(), target.into()]
