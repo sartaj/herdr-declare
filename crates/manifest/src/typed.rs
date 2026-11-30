@@ -94,6 +94,24 @@ pub struct VmProvision {
     pub npm: Vec<String>,
     pub run: Vec<String>,
     pub herdr: bool,
+    /// Homebrew casks (`brew install --cask`).
+    pub casks: Vec<String>,
+}
+
+/// The `guest:` block: settings applied inside the VM after provision, each an idempotent stage.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct VmGuest {
+    pub hostname: Option<String>,
+    /// `admin_password: rotate`.
+    pub admin_password_rotate: bool,
+    /// `ssh: key_only`.
+    pub ssh_key_only: bool,
+    /// Host path of the public key to install; `~/.ssh/id_ed25519.pub` when unset.
+    pub ssh_pubkey: Option<String>,
+    /// `screensharing: off`.
+    pub screensharing_off: bool,
+    pub claude_preseed: bool,
+    pub herdr_at_boot: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -138,6 +156,7 @@ pub struct VmDecl {
     pub provision: VmProvision,
     pub secrets: Option<VmSecrets>,
     pub moshi: Option<VmMoshi>,
+    pub guest: Option<VmGuest>,
     pub android_host_emulator: bool,
 }
 
@@ -332,6 +351,7 @@ impl Manifest {
                         npm: strs(p.and_then(|p| p.get("npm"))),
                         run: strs(p.and_then(|p| p.get("run"))),
                         herdr: p.and_then(|p| p.get("herdr")).and_then(|b| b.as_bool()).unwrap_or(false),
+                        casks: strs(p.and_then(|p| p.get("casks"))),
                     },
                     secrets: s.get("secrets").filter(|x| x.is_map()).map(|x| VmSecrets {
                         provider: opt_str(x.get("provider")).unwrap_or_else(|| "gopass".into()),
@@ -348,6 +368,15 @@ impl Manifest {
                             host_access: x.get("host_access").and_then(|b| b.as_bool()).unwrap_or(false),
                             name: opt_str(x.get("name")).unwrap_or_else(|| name.clone()),
                         }
+                    }),
+                    guest: s.get("guest").filter(|x| x.is_map()).map(|x| VmGuest {
+                        hostname: opt_str(x.get("hostname")),
+                        admin_password_rotate: opt_str(x.get("admin_password")).as_deref() == Some("rotate"),
+                        ssh_key_only: opt_str(x.get("ssh")).as_deref() == Some("key_only"),
+                        ssh_pubkey: opt_str(x.get("ssh_pubkey")),
+                        screensharing_off: opt_str(x.get("screensharing")).as_deref() == Some("off"),
+                        claude_preseed: x.get("claude_preseed").and_then(|b| b.as_bool()).unwrap_or(false),
+                        herdr_at_boot: x.get("herdr_at_boot").and_then(|b| b.as_bool()).unwrap_or(false),
                     }),
                     android_host_emulator: s.get("android").and_then(|a| a.get("emulator")).and_then(|e| e.as_str()) == Some("host"),
                     name,

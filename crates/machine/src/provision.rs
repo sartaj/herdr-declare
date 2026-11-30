@@ -1,4 +1,4 @@
-//! Once-per-new-VM setup: brew, npm, herdr, run commands. Each step is one `tart exec`; the step ids are
+//! Once-per-new-VM setup: brew, casks, npm, herdr, run commands. Each step is one `tart exec`; the step ids are
 //! recorded in state.json as they finish, so an interrupted provision resumes where it stopped.
 use std::time::Duration;
 
@@ -13,6 +13,8 @@ pub struct ProvisionSpec {
     pub npm: Vec<String>,
     pub run: Vec<String>,
     pub herdr: bool,
+    /// Homebrew casks, installed after the formulae.
+    pub casks: Vec<String>,
     /// The machine has secrets: gopass and age go in too.
     pub secrets: bool,
     /// The machine has a `moshi:` block: mosh and moshi-hook go in (tap first).
@@ -50,6 +52,9 @@ pub fn steps(s: &ProvisionSpec) -> Vec<Step> {
     }
     for p in brew {
         v.push(Step { id: format!("brew:{p}"), label: format!("brew install {p}") });
+    }
+    for p in &s.casks {
+        v.push(Step { id: format!("cask:{p}"), label: format!("brew install --cask {p}") });
     }
     for p in &s.npm {
         v.push(Step { id: format!("npm:{p}"), label: format!("npm install -g {p}") });
@@ -101,6 +106,8 @@ herdr-declare --version
 pub fn run_step(d: &dyn Driver, vm: &str, step: &Step, s: &ProvisionSpec) -> Result<()> {
     let argv = if let Some(p) = step.id.strip_prefix("brew:") {
         zsh(BREW_SCRIPT, &[p])
+    } else if let Some(p) = step.id.strip_prefix("cask:") {
+        zsh(r#"brew list --cask "$1" >/dev/null 2>&1 || brew install --cask "$1""#, &[p])
     } else if let Some(p) = step.id.strip_prefix("npm:") {
         zsh("npm install -g \"$1\"", &[p])
     } else if step.id == "herdr" {

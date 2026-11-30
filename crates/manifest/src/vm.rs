@@ -11,9 +11,11 @@ use crate::raw::loop_name_re;
 type Map_ = IndexMap<Key, Node>;
 
 pub const VM_DRIVERS: [&str; 1] = ["tart"];
-pub const VM_KEYS: [&str; 12] =
-    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi"];
-const PROVISION_KEYS: [&str; 4] = ["brew", "npm", "run", "herdr"];
+pub const VM_KEYS: [&str; 13] =
+    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi", "guest"];
+const PROVISION_KEYS: [&str; 5] = ["brew", "npm", "run", "herdr", "casks"];
+const GUEST_KEYS: [&str; 7] =
+    ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot"];
 const SECRETS_KEYS: [&str; 5] = ["provider", "prefix", "names", "env_vars", "files"];
 const MOSHI_KEYS: [&str; 4] = ["pair_token", "hooks", "host_access", "name"];
 const SECRET_PROVIDERS: [&str; 1] = ["gopass"];
@@ -36,6 +38,14 @@ fn env_name_re() -> &'static Regex {
 fn hook_target_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"^[a-z][a-z0-9-]*$").unwrap())
+}
+fn hostname_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$").unwrap())
+}
+fn cask_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._@+/-]*$").unwrap())
 }
 fn prefix_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -153,6 +163,50 @@ fn moshi_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>)
     }
 }
 
+fn guest_errors(wh: &str, n: &Node, has_secrets: bool, e: &mut Vec<String>) {
+    let Some(m) = n.as_map() else {
+        e.push(format!("{wh}: guest must be a map"));
+        return;
+    };
+    let wg = format!("{wh}: guest");
+    e.extend(unknown(&wg, m, &GUEST_KEYS));
+    if let Some(h) = m.get(&Key::s("hostname")) {
+        if !h.as_str().is_some_and(|t| hostname_re().is_match(t)) {
+            e.push(format!("{wg} hostname must be letters, digits and dashes (at most 63, not starting with a dash)"));
+        }
+    }
+    if let Some(a) = m.get(&Key::s("admin_password")) {
+        if a.as_str() != Some("rotate") {
+            e.push(format!("{wg} admin_password must be rotate"));
+        } else if !has_secrets {
+            e.push(format!("{wg} admin_password: rotate needs a secrets block (the new password is kept in gopass under <prefix>/admin-password)"));
+        }
+    }
+    if let Some(a) = m.get(&Key::s("ssh")) {
+        if a.as_str() != Some("key_only") {
+            e.push(format!("{wg} ssh must be key_only"));
+        }
+    }
+    if let Some(k) = m.get(&Key::s("ssh_pubkey")) {
+        if !k.as_str().is_some_and(|s| (s.starts_with("~/") || s.starts_with('/')) && !s.contains('\n') && !s.contains("..")) {
+            e.push(format!("{wg} ssh_pubkey must be a host path to a public key (absolute or starting with ~/)"));
+        }
+        if m.get(&Key::s("ssh")).and_then(|a| a.as_str()) != Some("key_only") {
+            e.push(format!("{wg} ssh_pubkey only applies with ssh: key_only"));
+        }
+    }
+    if let Some(a) = m.get(&Key::s("screensharing")) {
+        if a.as_str() != Some("off") {
+            e.push(format!("{wg} screensharing must be off"));
+        }
+    }
+    for k in ["claude_preseed", "herdr_at_boot"] {
+        if m.get(&Key::s(k)).is_some_and(|b| b.as_bool().is_none()) {
+            e.push(format!("{wg} {k} must be true or false"));
+        }
+    }
+}
+
 fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
     let nm = name.py_str();
     if !name.as_str().is_some_and(|s| loop_name_re().is_match(s)) {
@@ -219,9 +273,16 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
             None => e.push(format!("{wh}: provision must be a map")),
             Some(pm) => {
                 e.extend(unknown(&format!("{wh}: provision"), pm, &PROVISION_KEYS));
-                for k in ["brew", "npm", "run"] {
+                for k in ["brew", "npm", "run", "casks"] {
                     if let Some(n) = pm.get(&Key::s(k)) {
                         str_list(&wh, &format!("provision {k}"), n, e);
+                    }
+                }
+                if let Some(cs) = pm.get(&Key::s("casks")).and_then(|c| c.as_seq()) {
+                    for c in cs {
+                        if !c.as_str().is_some_and(|t| cask_re().is_match(t)) {
+                            e.push(format!("{wh}: provision cask {} must be a cask name like google-chrome", c.repr()));
+                        }
                     }
                 }
                 if let Some(h) = pm.get(&Key::s("herdr")) {
@@ -237,6 +298,9 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
     }
     if let Some(mo) = m.get(&Key::s("moshi")) {
         moshi_errors(&wh, mo, m.get(&Key::s("secrets")), e);
+    }
+    if let Some(g) = m.get(&Key::s("guest")) {
+        guest_errors(&wh, g, m.get(&Key::s("secrets")).is_some_and(|s| s.is_map()), e);
     }
     if let Some(a) = m.get(&Key::s("android")) {
         match a.as_map() {

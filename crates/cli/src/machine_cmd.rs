@@ -120,6 +120,7 @@ fn pspec(m: &hm::VmDecl) -> hmc::provision::ProvisionSpec {
         npm: m.provision.npm.clone(),
         run: m.provision.run.clone(),
         herdr: m.provision.herdr,
+        casks: m.provision.casks.clone(),
         secrets: m.secrets.is_some(),
         moshi: m.moshi.is_some(),
     }

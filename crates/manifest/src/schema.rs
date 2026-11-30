@@ -95,6 +95,28 @@ struct Provision {
     run: Option<Vec<String>>,
     /// Install herdr and build herdr-declare inside the VM.
     herdr: Option<bool>,
+    /// Homebrew casks, `brew install --cask` (for example `google-chrome`).
+    casks: Option<Vec<String>>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct GuestDecl {
+    /// `scutil --set` LocalHostName, HostName and ComputerName.
+    hostname: Option<String>,
+    /// `rotate`: a random admin password made on the Mac, kept in gopass at `<secrets.prefix>/admin-password`, set in the guest with auto-login kept. Once. Needs `secrets`.
+    admin_password: Option<String>,
+    /// `key_only`: install the Mac user's public key and turn off password and keyboard-interactive ssh logins.
+    ssh: Option<String>,
+    /// Host path of the public key for `ssh: key_only`, default `~/.ssh/id_ed25519.pub`.
+    ssh_pubkey: Option<String>,
+    /// `off`: disable the screensharing service.
+    screensharing: Option<String>,
+    /// Write ~/.claude.json so `claude` shows no first-run or trust dialogs (declared dirs and the git repos in them are trusted).
+    claude_preseed: Option<bool>,
+    /// A LaunchAgent that starts `tmux new-session -d -s herdr herdr` at login when it is not running.
+    herdr_at_boot: Option<bool>,
 }
 
 #[derive(JsonSchema, Deserialize)]
@@ -159,6 +181,8 @@ struct MachineDecl {
     android: Option<AndroidDecl>,
     /// Moshi phone terminal: mosh, moshi-hook pairing, agent hooks and the daemon in the guest.
     moshi: Option<MoshiDecl>,
+    /// Settings applied inside the VM after provision: hostname, admin password, ssh, screensharing, Claude pre-seed, herdr at boot.
+    guest: Option<GuestDecl>,
 }
 
 #[derive(JsonSchema, Deserialize)]
