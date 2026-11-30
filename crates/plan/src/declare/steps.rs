@@ -581,6 +581,11 @@ impl<'a> Declare<'a> {
             for s in &pending {
                 self.say("~", &format!("machine {} provision: {}", m.name, s.label));
             }
+            // a failed first sync is retried; later syncs happen on boot
+            let need_secrets = secrets.is_some() && rec.get("secrets").is_none();
+            if need_secrets && info.running {
+                self.say("~", &format!("machine {} secrets (not synced yet)", m.name));
+            }
             if !self.apply {
                 continue;
             }
@@ -606,8 +611,8 @@ impl<'a> Declare<'a> {
             }
             let was_running = info.running && !(hardware || restart);
             if was_running {
-                if !pending.is_empty() {
-                    self.machine_provision(st, &drv, m, &steps, &pspec);
+                if !pending.is_empty() || need_secrets {
+                    self.machine_finish(st, &drv, m, &steps, &pspec, secrets.as_ref());
                 }
             } else {
                 self.machine_up_and_provision(st, &drv, m, &steps, &pspec, secrets.as_ref(), running_now(&vms, &m.name));
@@ -666,6 +671,19 @@ impl<'a> Declare<'a> {
             return;
         }
         self.dlog("co-ceo", &format!("machine {} booted", m.name), "declare.machine");
+        self.machine_finish(st, drv, m, steps, pspec, secrets);
+    }
+
+    /// Provision what is pending, then sync secrets. The VM is up.
+    fn machine_finish(
+        &mut self,
+        st: &mut State,
+        drv: &hmc::Tart,
+        m: &VmDecl,
+        steps: &[hmc::provision::Step],
+        pspec: &hmc::provision::ProvisionSpec,
+        secrets: Option<&hmc::secrets::SecretsSpec>,
+    ) {
         if !self.machine_provision(st, drv, m, steps, pspec) {
             return;
         }

@@ -68,11 +68,19 @@ pub fn store_dir(prefix: &str) -> Result<Option<PathBuf>> {
     for l in o.out_str().lines() {
         if let Some((k, v)) = l.split_once(" = ") {
             if k.trim() == want {
-                return Ok(Some(crate::expand_home(v.trim())));
+                return Ok(Some(expand_gopass_home(v.trim())));
             }
         }
     }
     Ok(None)
+}
+
+/// `~` in gopass config paths means `GOPASS_HOMEDIR` when that is set (a scratch store), else `$HOME`.
+fn expand_gopass_home(p: &str) -> PathBuf {
+    match std::env::var("GOPASS_HOMEDIR").ok().filter(|h| !h.is_empty()) {
+        Some(h) if p.starts_with("~/") => PathBuf::from(h).join(&p[2..]),
+        _ => crate::expand_home(p),
+    }
 }
 
 fn default_store_dir(prefix: &str) -> Result<PathBuf> {
@@ -82,10 +90,7 @@ fn default_store_dir(prefix: &str) -> Result<PathBuf> {
         .lines()
         .find_map(|l| l.split_once(" = ").filter(|(k, _)| k.trim() == "mounts.path").map(|(_, v)| v.trim().to_string()))
         .ok_or_else(|| Error::msg("gopass has no root store: run `gopass setup --crypto age` first"))?;
-    let root = match std::env::var("GOPASS_HOMEDIR").ok().filter(|h| !h.is_empty()) {
-        Some(h) if root.starts_with("~/") => PathBuf::from(h).join(&root[2..]),
-        _ => crate::expand_home(&root),
-    };
+    let root = expand_gopass_home(&root);
     let parent = root.parent().ok_or_else(|| Error::msg("gopass root store path has no parent"))?;
     Ok(parent.join(prefix.replace('/', "-")))
 }
@@ -107,10 +112,26 @@ fn recipients_of(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Secret names in the sub-store, relative to the prefix.
-pub fn host_names(prefix: &str) -> Result<Vec<String>> {
-    let o = gopass_ok(&["ls", "--flat", prefix])?;
-    Ok(o.out_str().lines().filter_map(|l| l.trim().strip_prefix(&format!("{prefix}/")).map(String::from)).collect())
+/// Secret names in the sub-store dir (`<name>.age` files, nested folders allowed), without the suffix.
+fn names_in(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, d: &Path, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+                continue;
+            }
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else if let Some(rel) = p.strip_prefix(base).ok().and_then(|r| r.to_str()).and_then(|r| r.strip_suffix(".age")) {
+                out.push(rel.to_string());
+            }
+        }
+    }
+    let mut v = Vec::new();
+    walk(dir, dir, &mut v);
+    v.sort();
+    v
 }
 
 /// The sub-store as one tar (every file in it is age-encrypted).
@@ -118,7 +139,7 @@ pub fn export(s: &SecretsSpec) -> Result<Vec<u8>> {
     let dir = store_dir(&s.prefix)?.ok_or_else(|| {
         Error::msg(format!("no gopass sub-store {} yet: `herdr-declare machine up {}` creates it, then `gopass insert {}/<name>`", s.prefix, s.machine, s.prefix))
     })?;
-    let have = host_names(&s.prefix)?;
+    let have = names_in(&dir);
     let missing: Vec<&String> = s.names.iter().filter(|n| !have.contains(n)).collect();
     if !missing.is_empty() {
         return Err(Error::msg(format!(
