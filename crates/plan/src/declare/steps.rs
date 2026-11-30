@@ -1,9 +1,12 @@
-//! The apply steps that follow `skills` and `subagents`: `hooks`, `keys`, `jobs` and `plugin` (contract 4, 7.7, 8).
+//! The apply steps that follow `skills` and `subagents`: `hooks`, `keys`, `jobs`, `plugin` (contract 4, 7.7, 8) and `machines`.
 //! Each is a no-op without its manifest key (and without a record of an earlier one). `plan` runs the same code
 //! and only prints: every write sits behind `self.apply`.
 use super::*;
 use hd_extras as ex;
-use hd_manifest::Mode;
+use hd_machine as hmc;
+use hd_machine::Driver as _;
+use hd_manifest::{Mode, VmDecl};
+use std::time::Duration;
 use hd_policy as hp;
 
 /// `<home>/Library/LaunchAgents`, or `HERDR_DECLARE_LAUNCHAGENTS`.
@@ -90,6 +93,14 @@ fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
     let tmp = PathBuf::from(tmp);
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)
+}
+
+/// `Some((want, have))` when both are known and differ.
+fn differs<T: PartialEq>(w: Option<T>, c: Option<T>) -> Option<(T, T)> {
+    match (w, c) {
+        (Some(w), Some(c)) if w != c => Some((w, c)),
+        _ => None,
+    }
 }
 
 impl<'a> Declare<'a> {
@@ -408,5 +419,297 @@ impl<'a> Declare<'a> {
                 }
             }
         }
+    }
+
+    // ---------- machines ----------
+    fn machine_secrets_spec(m: &VmDecl) -> Option<hmc::secrets::SecretsSpec> {
+        let sc = m.secrets.as_ref()?;
+        Some(hmc::secrets::SecretsSpec {
+            machine: m.name.clone(),
+            prefix: sc.prefix.clone(),
+            names: sc.names.clone(),
+            env_vars: sc.env_vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            files: sc.files.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        })
+    }
+
+    fn machine_provision_spec(m: &VmDecl) -> hmc::provision::ProvisionSpec {
+        hmc::provision::ProvisionSpec {
+            brew: m.provision.brew.clone(),
+            npm: m.provision.npm.clone(),
+            run: m.provision.run.clone(),
+            herdr: m.provision.herdr,
+            secrets: m.secrets.is_some(),
+        }
+    }
+
+        /// Boot `m` detached, wait for its guest agent, then put its secrets in. Err is a one-line reason.
+    fn machine_boot(&self, drv: &hmc::Tart, m: &VmDecl, running_others: usize) -> Result<(), String> {
+        if running_others >= hd_manifest::MAX_MACOS_VMS {
+            return Err(format!("{running_others} macOS VMs are already running (the limit is {})", hd_manifest::MAX_MACOS_VMS));
+        }
+        let dirs: Vec<(String, PathBuf)> = m.dirs.iter().map(|(n, p)| (n.clone(), hmc::expand_home(p))).collect();
+        for (_, p) in &dirs {
+            // the shared folder lives on the Mac: made if missing, never deleted
+            std::fs::create_dir_all(p).map_err(|e| format!("cannot create shared dir {}: {e}", p.display()))?;
+        }
+        drv.run_detached(&m.name, &hmc::RunOpts { dirs, vnc: m.display == "vnc" }).map_err(|e| e.to_string())?;
+        drv.wait_ready(&m.name, Duration::from_secs(300)).map_err(|e| e.to_string())
+    }
+
+    fn machine_record(m: &VmDecl, provisioned: Vec<String>, origin: &str, now: i64) -> Value {
+        let dirs: Map<String, Value> = m.dirs.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+        json!({"driver": m.driver, "image": m.image, "cpu": m.cpu, "memory_mb": m.memory_mb, "disk_gb": m.disk_gb,
+            "display": m.display, "dirs": dirs, "provisioned": provisioned, "origin": origin, "created_at": iso(now)})
+    }
+
+    fn save_now(&mut self, st: &mut State) {
+        if let Err(e) = save_state(&self.state_path, st, self.sup.now) {
+            self.say("!", &format!("machines: cannot write {}: {e}", self.state_path.display()));
+        }
+    }
+
+    pub(super) fn machines_step(&mut self, st: &mut State) {
+        let want = self.manifest.machines();
+        for a in self.manifest.agents().iter().filter(|a| a.machine.is_some()) {
+            let line = format!("agent {} (runs in machine {}, reconciled by that VM's herdr)", a.name, a.machine.as_deref().unwrap_or(""));
+            self.say("=", &line);
+        }
+        if want.is_empty() && !st.has_section("machines") {
+            return;
+        }
+        let state_dir = self.state_path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let drv = hmc::Tart::new(&state_dir);
+        let vms = match drv.list() {
+            Ok(v) => v,
+            Err(e) => {
+                self.say("!", &format!("machines: tart is not usable ({e}), machines skipped"));
+                return;
+            }
+        };
+        let running_now = |vms: &[hmc::VmInfo], except: &str| vms.iter().filter(|v| v.running && v.name != except).count();
+        for m in &want {
+            let info = vms.iter().find(|v| v.name == m.name);
+            let rec = st.section("machines").get(&m.name).cloned();
+            let pspec = Self::machine_provision_spec(m);
+            let steps = hmc::provision::steps(&pspec);
+            let secrets = Self::machine_secrets_spec(m);
+            if info.is_none() {
+                // new (a record of a VM that is gone starts over)
+                self.say("+", &format!("machine {} (tart, from {})", m.name, m.image));
+                if !self.apply {
+                    continue;
+                }
+                let res = (|| -> Result<Vec<String>, String> {
+                    drv.clone_vm(&m.image, &m.name).map_err(|e| format!("clone: {e}"))?;
+                    drv.set(&m.name, &hmc::Resources { cpu: m.cpu, memory_mb: m.memory_mb, disk_gb: m.disk_gb })
+                        .map_err(|e| format!("set: {e}"))?;
+                    Ok(Vec::new())
+                })();
+                match res {
+                    Err(e) => {
+                        self.say("!", &format!("machine {}: {e}", m.name));
+                        continue;
+                    }
+                    Ok(done) => {
+                        st.section_mut("machines").insert(m.name.clone(), Self::machine_record(m, done, "created", self.sup.now));
+                        self.save_now(st);
+                    }
+                }
+                self.dlog("co-ceo", &format!("machine {} cloned from {}", m.name, m.image), "declare.machine");
+                self.machine_up_and_provision(st, &drv, m, &steps, &pspec, secrets.as_ref(), running_now(&vms, &m.name));
+                continue;
+            }
+            let info = info.expect("checked");
+            let Some(rec) = rec else {
+                self.say("=", &format!("adopt machine {} (a tart VM of that name exists)", m.name));
+                if self.apply {
+                    // an adopted VM was set up by hand: its provision is taken as done
+                    let done: Vec<String> = steps.iter().map(|s| s.id.clone()).collect();
+                    st.section_mut("machines").insert(m.name.clone(), Self::machine_record(m, done, "adopted", self.sup.now));
+                }
+                continue;
+            };
+            // drift
+            let mut diffs: Vec<String> = Vec::new();
+            let mut notes: Vec<String> = Vec::new();
+            let cur = drv.config(&m.name).unwrap_or_default();
+            let mut res = hmc::Resources::default();
+            if let Some((w, c)) = differs(m.cpu, cur.cpu) {
+                diffs.push(format!("cpu {c} -> {w}"));
+                res.cpu = Some(w);
+            }
+            if let Some((w, c)) = differs(m.memory_mb, cur.memory_mb) {
+                diffs.push(format!("memory {c}M -> {w}M"));
+                res.memory_mb = Some(w);
+            }
+            if let Some((w, c)) = differs(m.disk_gb, cur.disk_gb) {
+                if w < c {
+                    notes.push(format!("machine {}: disk {c}G -> {w}G is a shrink, tart only grows disks (reset to apply)", m.name));
+                } else {
+                    diffs.push(format!("disk {c}G -> {w}G"));
+                    res.disk_gb = Some(w);
+                }
+            }
+            let rec_dirs: BTreeMap<String, String> =
+                rec.get("dirs").and_then(Value::as_object).map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect()).unwrap_or_default();
+            let want_dirs: BTreeMap<String, String> = m.dirs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let mut restart = false;
+            if rec_dirs != want_dirs {
+                diffs.push(format!("dirs {} -> {}", rec_dirs.keys().cloned().collect::<Vec<_>>().join(","), want_dirs.keys().cloned().collect::<Vec<_>>().join(",")));
+                restart = true;
+            }
+            if gs(&rec, "display").is_some_and(|d| d != m.display) {
+                diffs.push(format!("display {} -> {}", gs(&rec, "display").unwrap_or(""), m.display));
+                restart = true;
+            }
+            if gs(&rec, "image").is_some_and(|i| i != m.image) {
+                notes.push(format!("machine {}: image is now {} but the VM was cloned from {} (machine reset to re-clone)", m.name, m.image, gs(&rec, "image").unwrap_or("")));
+            }
+            let hardware = res.cpu.is_some() || res.memory_mb.is_some() || res.disk_gb.is_some();
+            let done: Vec<String> = rec.get("provisioned").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            let pending: Vec<&hmc::provision::Step> = steps.iter().filter(|s| !done.contains(&s.id)).collect();
+            if !diffs.is_empty() {
+                self.say("~", &format!("machine {} ({})", m.name, diffs.join(", ")));
+            }
+            for n in notes {
+                self.say("!", &n);
+            }
+            if !info.running {
+                self.say("~", &format!("machine {} (stopped, boot)", m.name));
+            }
+            for s in &pending {
+                self.say("~", &format!("machine {} provision: {}", m.name, s.label));
+            }
+            if !self.apply {
+                continue;
+            }
+            if (hardware || restart) && info.running {
+                if let Err(e) = drv.stop(&m.name) {
+                    self.say("!", &format!("machine {}: stop failed ({e}), drift left", m.name));
+                    continue;
+                }
+            }
+            if hardware {
+                if let Err(e) = drv.set(&m.name, &res) {
+                    self.say("!", &format!("machine {}: set failed ({e})", m.name));
+                }
+            }
+            let rec_mut = st.section_mut("machines").entry(m.name.clone()).or_insert_with(|| json!({}));
+            if let Some(o) = rec_mut.as_object_mut() {
+                let dirs: Map<String, Value> = m.dirs.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+                o.insert("cpu".into(), json!(m.cpu));
+                o.insert("memory_mb".into(), json!(m.memory_mb));
+                o.insert("disk_gb".into(), json!(m.disk_gb));
+                o.insert("dirs".into(), json!(dirs));
+                o.insert("display".into(), json!(m.display));
+            }
+            let was_running = info.running && !(hardware || restart);
+            if was_running {
+                if !pending.is_empty() {
+                    self.machine_provision(st, &drv, m, &steps, &pspec);
+                }
+            } else {
+                self.machine_up_and_provision(st, &drv, m, &steps, &pspec, secrets.as_ref(), running_now(&vms, &m.name));
+            }
+            self.save_now(st);
+        }
+        // removed: our records without a declaration
+        let declared: BTreeSet<String> = want.iter().map(|m| m.name.clone()).collect();
+        let gone: Vec<String> = st.section("machines").keys().filter(|k| !declared.contains(*k)).cloned().collect();
+        for n in gone {
+            let final_name = format!("{n}-final");
+            self.say("-", &format!("machine {n} (stop, snapshot to {final_name}, delete; the shared dirs on the Mac stay)"));
+            if !self.apply {
+                continue;
+            }
+            if !self.yes {
+                self.say("!", &format!("machine {n}: removal needs --yes, nothing done"));
+                continue;
+            }
+            let exists = vms.iter().any(|v| v.name == n);
+            if exists {
+                let step = (|| -> Result<(), String> {
+                    if vms.iter().any(|v| v.name == n && v.running) {
+                        drv.stop(&n).map_err(|e| format!("stop: {e}"))?;
+                    }
+                    if vms.iter().any(|v| v.name == final_name) {
+                        drv.delete(&final_name).map_err(|e| format!("replace old snapshot: {e}"))?;
+                    }
+                    drv.clone_vm(&n, &final_name).map_err(|e| format!("snapshot: {e}"))?;
+                    drv.delete(&n).map_err(|e| format!("delete: {e}"))
+                })();
+                if let Err(e) = step {
+                    self.say("!", &format!("machine {n}: {e}, record kept"));
+                    continue;
+                }
+            }
+            st.section_mut("machines").shift_remove(&n);
+            self.dlog("co-ceo", &format!("machine {n} removed from manifest, snapshot {final_name}, VM deleted"), "declare.machine");
+            self.save_now(st);
+        }
+    }
+
+    /// Boot, provision what is pending, sync secrets. Reasons for a stop are printed, never fatal.
+    fn machine_up_and_provision(
+        &mut self,
+        st: &mut State,
+        drv: &hmc::Tart,
+        m: &VmDecl,
+        steps: &[hmc::provision::Step],
+        pspec: &hmc::provision::ProvisionSpec,
+        secrets: Option<&hmc::secrets::SecretsSpec>,
+        running_others: usize,
+    ) {
+        if let Err(e) = self.machine_boot(drv, m, running_others) {
+            self.say("!", &format!("machine {}: boot failed: {e}", m.name));
+            return;
+        }
+        self.dlog("co-ceo", &format!("machine {} booted", m.name), "declare.machine");
+        if !self.machine_provision(st, drv, m, steps, pspec) {
+            return;
+        }
+        if let Some(s) = secrets {
+            match hmc::secrets::sync(drv, &m.name, s) {
+                Ok(r) => {
+                    // names and the guest's public key only; never a value
+                    if let Some(o) = st.section_mut("machines").get_mut(&m.name).and_then(Value::as_object_mut) {
+                        o.insert("secrets".into(), json!({"prefix": s.prefix, "recipient": r.recipient, "names": r.names, "synced_at": iso(self.sup.now)}));
+                    }
+                    self.dlog("co-ceo", &format!("machine {} secrets synced ({} names)", m.name, r.names.len()), "declare.machine");
+                }
+                Err(e) => self.say("!", &format!("machine {}: secrets: {e}", m.name)),
+            }
+        }
+    }
+
+    /// Run the steps not yet recorded; each is recorded as it finishes. False when one failed.
+    fn machine_provision(
+        &mut self,
+        st: &mut State,
+        drv: &hmc::Tart,
+        m: &VmDecl,
+        steps: &[hmc::provision::Step],
+        pspec: &hmc::provision::ProvisionSpec,
+    ) -> bool {
+        let done: Vec<String> = st
+            .section("machines")
+            .get(&m.name)
+            .and_then(|r| r.get("provisioned"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        for s in steps.iter().filter(|s| !done.contains(&s.id)) {
+            if let Err(e) = hmc::provision::run_step(drv, &m.name, s, pspec) {
+                self.say("!", &format!("machine {}: provision step failed ({e}); rerun apply to resume", m.name));
+                return false;
+            }
+            if let Some(a) = st.section_mut("machines").get_mut(&m.name).and_then(|r| r.get_mut("provisioned")).and_then(Value::as_array_mut) {
+                a.push(json!(s.id));
+            }
+            self.save_now(st);
+            self.dlog("co-ceo", &format!("machine {} provisioned: {}", m.name, s.id), "declare.machine");
+        }
+        true
     }
 }

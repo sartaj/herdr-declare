@@ -8,6 +8,7 @@ hd-manifest = { path = "../manifest" }
 hd-herdr = { path = "../herdr" }
 hd-policy = { path = "../policy" }
 hd-extras = { path = "../extras" }
+hd-machine = { path = "../machine" }
 serde_json = { workspace = true }
 indexmap = { workspace = true }
 chrono = { workspace = true }

@@ -233,3 +233,11 @@ impl Driver for Tart {
         }
     }
 }
+
+impl Tart {
+    /// An interactive login shell in the guest, on our terminal. The guest shell's exit code.
+    pub fn shell(&self, vm: &str) -> Result<i32> {
+        let argv = vec![self.bin.clone(), "exec".into(), "-i".into(), "-t".into(), vm.into(), "--".into(), "/bin/zsh".into(), "-l".into()];
+        proc::run_inherit(&argv)
+    }
+}

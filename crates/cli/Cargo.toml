@@ -11,6 +11,7 @@ hd-extras = { path = "../extras" }
 hd-plan = { path = "../plan" }
 hd-policy = { path = "../policy" }
 hd-runner = { path = "../runner" }
+hd-machine = { path = "../machine" }
 clap = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }

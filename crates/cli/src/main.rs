@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 mod declare_cmd;
+mod machine_cmd;
 mod plugin_cmd;
 mod policy_cmd;
 mod root;
@@ -125,6 +126,11 @@ enum Cmd {
     Startup,
     /// Build and link the plugin
     Up,
+    /// Declared macOS VMs
+    Machine {
+        #[command(subcommand)]
+        kind: machine_cmd::MachineKind,
+    },
 }
 
 #[derive(Subcommand)]
@@ -301,6 +307,7 @@ fn main() -> ExitCode {
             }
         },
         Cmd::Runner { status } => runner_cmd::runner(status),
+        Cmd::Machine { kind } => machine_cmd::machine(kind),
         Cmd::Talk { .. } | Cmd::AskHere => not_implemented(),
     }
 }

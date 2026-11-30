@@ -1242,6 +1242,7 @@ if self.sup.coceo.is_none() {
         self.keys_step(&mut st);
         self.jobs_step(&mut st);
         self.plugin_step(&mut st);
+        self.machines_step(&mut st);
         self.forget();
         if self.apply {
             self.close_empty_workspaces(&mut st);
