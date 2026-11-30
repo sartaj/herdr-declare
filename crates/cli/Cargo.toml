@@ -1,0 +1,17 @@
+[package]
+name = "herdr-declare"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+hd-manifest = { path = "../manifest" }
+hd-herdr = { path = "../herdr" }
+hd-queue = { path = "../queue" }
+hd-extras = { path = "../extras" }
+hd-plan = { path = "../plan" }
+hd-policy = { path = "../policy" }
+hd-runner = { path = "../runner" }
+clap = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+toml_edit = { workspace = true }

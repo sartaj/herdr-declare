@@ -1,0 +1,272 @@
+//! Typed view of a validated manifest, including the Phase 0 keys.
+use indexmap::IndexMap;
+use serde::Serialize;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+use crate::manifest::{validate_manifest, DECLARED_DIR};
+use crate::node::{Key, Node, NodeKind};
+use crate::{load_doc, repo_root_of, ConfigError};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Off,
+    Shadow,
+    Live,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct TierRules {
+    pub tools: Vec<String>,
+    pub bash: Vec<String>,
+    pub outside_cwd: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ApprovalPolicy {
+    pub name: String,
+    pub hooks: Mode,
+    pub screen: Mode,
+    pub tier0: TierRules,
+    pub tier2: TierRules,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AgentDecl {
+    pub name: String,
+    pub reports_to: Option<String>,
+    pub builtin: bool,
+    /// `all` or the name of an approval policy.
+    pub approvals: Option<String>,
+    pub skills: Vec<String>,
+    pub subagents: Vec<String>,
+    pub renamed_from: Vec<String>,
+    pub merged_from: Vec<String>,
+    /// The agent's manifest block as JSON.
+    pub spec: Value,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct World {
+    pub name: String,
+    pub cwd: String,
+    pub worktree: Option<String>,
+    pub bucket: Option<String>,
+    pub skills: Vec<String>,
+    pub subagents: Vec<String>,
+    pub brain: bool,
+    pub approvals: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct KeyBinding {
+    pub action: String,
+    pub key: String,
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Job {
+    pub id: String,
+    pub runner: String,
+    pub interval: Option<String>,
+    pub command: Vec<String>,
+    pub timeout: Option<String>,
+    pub env: IndexMap<String, String>,
+    pub label: Option<String>,
+    pub bootstrap_only: bool,
+    pub touches: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PluginDecl {
+    pub id: Option<String>,
+    pub min_herdr_version: Option<String>,
+    pub path: Option<String>,
+}
+
+/// A parsed, validated manifest.
+#[derive(Clone, Debug)]
+pub struct Manifest {
+    pub path: PathBuf,
+    pub root: PathBuf,
+    pub doc: Node,
+}
+
+fn strs(n: Option<&Node>) -> Vec<String> {
+    n.and_then(|n| n.as_seq()).map(|s| s.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+fn opt_str(n: Option<&Node>) -> Option<String> {
+    n.and_then(|n| n.as_str()).map(String::from)
+}
+fn mode(n: Option<&Node>) -> Mode {
+    match n.map(|n| &n.kind) {
+        Some(NodeKind::Str(s)) if s == "shadow" => Mode::Shadow,
+        Some(NodeKind::Str(s)) if s == "live" => Mode::Live,
+        _ => Mode::Off,
+    }
+}
+fn tier(n: Option<&Node>) -> TierRules {
+    TierRules {
+        tools: strs(n.and_then(|t| t.get("tools"))),
+        bash: strs(n.and_then(|t| t.get("bash"))),
+        outside_cwd: n.and_then(|t| t.get("outside_cwd")).and_then(|b| b.as_bool()).unwrap_or(false),
+    }
+}
+
+impl Manifest {
+    fn map(&self, k: &str) -> Vec<(String, &Node)> {
+        self.doc
+            .get(k)
+            .and_then(|n| n.as_map())
+            .map(|m| m.iter().map(|(k, v)| (k.py_str(), v)).collect())
+            .unwrap_or_default()
+    }
+
+    /// `{agent name: reports_to, or None for the root}`, in manifest order.
+    pub fn hierarchy(&self) -> IndexMap<String, Option<String>> {
+        self.map("agents")
+            .into_iter()
+            .map(|(n, s)| (n, opt_str(s.get("reports_to"))))
+            .collect()
+    }
+
+    /// `{skill name: absolute source dir}`.
+    pub fn declared_skills(&self) -> IndexMap<String, PathBuf> {
+        self.map("skills").into_iter().filter_map(|(n, r)| r.as_str().map(|r| (n, self.root.join(r)))).collect()
+    }
+
+    /// `{subagent name: absolute source file}`.
+    pub fn subagents(&self) -> IndexMap<String, PathBuf> {
+        self.map("subagents").into_iter().filter_map(|(n, r)| r.as_str().map(|r| (n, self.root.join(r)))).collect()
+    }
+
+    pub fn agents(&self) -> Vec<AgentDecl> {
+        self.map("agents")
+            .into_iter()
+            .map(|(name, s)| AgentDecl {
+                name,
+                reports_to: opt_str(s.get("reports_to")),
+                builtin: s.get("builtin").and_then(|b| b.as_bool()) == Some(true),
+                approvals: s.get("approvals").and_then(|a| a.as_str()).map(String::from),
+                skills: strs(s.get("skills")),
+                subagents: strs(s.get("subagents")),
+                renamed_from: strs(s.get("renamed_from")),
+                merged_from: strs(s.get("merged_from")),
+                spec: s.to_value(),
+            })
+            .collect()
+    }
+
+    /// Declared policies; `all` is the built-in alias of a standard policy (`screen: live, hooks: off`).
+    pub fn approval_policies(&self) -> IndexMap<String, ApprovalPolicy> {
+        self.map("approval_policies")
+            .into_iter()
+            .map(|(name, s)| {
+                (
+                    name.clone(),
+                    ApprovalPolicy {
+                        name,
+                        hooks: mode(s.get("hooks")),
+                        screen: mode(s.get("screen")),
+                        tier0: tier(s.get("tier0")),
+                        tier2: tier(s.get("tier2")),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub fn policy_for(&self, approvals: &str) -> Option<ApprovalPolicy> {
+        if approvals == "all" {
+            return Some(ApprovalPolicy {
+                name: "all".into(),
+                hooks: Mode::Off,
+                screen: Mode::Live,
+                tier0: TierRules::default(),
+                tier2: TierRules::default(),
+            });
+        }
+        self.approval_policies().shift_remove(approvals)
+    }
+
+    pub fn worlds(&self) -> Vec<World> {
+        self.map("worlds")
+            .into_iter()
+            .map(|(name, s)| World {
+                name,
+                cwd: opt_str(s.get("cwd")).unwrap_or_default(),
+                worktree: opt_str(s.get("worktree")),
+                bucket: opt_str(s.get("bucket")),
+                skills: strs(s.get("skills")),
+                subagents: strs(s.get("subagents")),
+                brain: s.get("brain").and_then(|b| b.as_bool()).unwrap_or(false),
+                approvals: opt_str(s.get("approvals")),
+            })
+            .collect()
+    }
+
+    pub fn keys(&self) -> Vec<KeyBinding> {
+        self.map("keys")
+            .into_iter()
+            .map(|(action, s)| KeyBinding {
+                action,
+                key: opt_str(s.get("key")).unwrap_or_default(),
+                description: opt_str(s.get("description")),
+            })
+            .collect()
+    }
+
+    pub fn jobs(&self) -> Vec<Job> {
+        self.map("jobs")
+            .into_iter()
+            .map(|(id, s)| Job {
+                id,
+                runner: opt_str(s.get("runner")).unwrap_or_default(),
+                interval: opt_str(s.get("interval")),
+                command: strs(s.get("command")),
+                timeout: opt_str(s.get("timeout")),
+                env: s
+                    .get("env")
+                    .and_then(|e| e.as_map())
+                    .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.py_str(), v.to_string()))).collect())
+                    .unwrap_or_default(),
+                label: opt_str(s.get("label")),
+                bootstrap_only: s.get("bootstrap_only").and_then(|b| b.as_bool()).unwrap_or(false),
+                touches: strs(s.get("touches")),
+            })
+            .collect()
+    }
+
+    pub fn plugin(&self) -> Option<PluginDecl> {
+        self.doc.get("plugin").filter(|p| p.is_map()).map(|p| PluginDecl {
+            id: opt_str(p.get("id")),
+            min_herdr_version: opt_str(p.get("min_herdr_version")),
+            path: opt_str(p.get("path")),
+        })
+    }
+
+    /// Free-form maps kept as JSON: `queue`, `channels`, `brain`, `plugins`.
+    pub fn free_map(&self, key: &str) -> Option<Value> {
+        self.doc.get(key).map(Node::to_value)
+    }
+
+    pub fn declared_dir(&self) -> PathBuf {
+        self.root.join(DECLARED_DIR)
+    }
+}
+
+/// The parsed, validated manifest. Errors list every problem, one per line.
+pub fn read_manifest(path: &Path) -> Result<Manifest, ConfigError> {
+    let doc = load_doc(path)?;
+    let root = repo_root_of(path);
+    let errs = validate_manifest(&doc, &root);
+    if !errs.is_empty() {
+        return Err(ConfigError(errs.join("\n")));
+    }
+    Ok(Manifest { path: path.to_path_buf(), root, doc })
+}
+
+#[allow(dead_code)]
+fn _unused(_: &Key) {}

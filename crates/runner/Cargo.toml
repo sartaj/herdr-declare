@@ -1,0 +1,13 @@
+[package]
+name = "hd-runner"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+hd-manifest = { path = "../manifest" }
+hd-herdr = { path = "../herdr" }
+hd-plan = { path = "../plan" }
+hd-policy = { path = "../policy" }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+libc = { workspace = true }

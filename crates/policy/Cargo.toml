@@ -1,0 +1,15 @@
+[package]
+name = "hd-policy"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+hd-manifest = { path = "../manifest" }
+hd-herdr = { path = "../herdr" }
+serde_json = { workspace = true }
+regex = { workspace = true }
+fancy-regex = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+chrono = { workspace = true }
+libc = { workspace = true }

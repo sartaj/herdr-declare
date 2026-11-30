@@ -1,0 +1,17 @@
+[package]
+name = "hd-plan"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+hd-manifest = { path = "../manifest" }
+hd-herdr = { path = "../herdr" }
+hd-policy = { path = "../policy" }
+hd-extras = { path = "../extras" }
+serde_json = { workspace = true }
+indexmap = { workspace = true }
+chrono = { workspace = true }
+regex = { workspace = true }
+fancy-regex = { workspace = true }
+thiserror = { workspace = true }
+libc = { workspace = true }

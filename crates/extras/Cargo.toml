@@ -1,0 +1,12 @@
+[package]
+name = "hd-extras"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+hd-manifest = { path = "../manifest" }
+hd-herdr = { path = "../herdr" }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+toml_edit = { workspace = true }
+sha2 = { workspace = true }

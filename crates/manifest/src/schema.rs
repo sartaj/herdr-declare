@@ -1,0 +1,341 @@
+//! JSON Schema of the manifest, generated from these mirror types (editor support; the checks in
+//! `manifest.rs` and `raw.rs` stay the authority).
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+type Map<T> = BTreeMap<String, T>;
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Workspace {
+    /// Workspace label in herdr.
+    name: Option<String>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Launch {
+    /// Model, no spaces. Default `opus`.
+    model: Option<String>,
+    /// Default `[ScheduleWakeup]`.
+    extra_tools: Option<Vec<String>>,
+    /// Default `dontAsk`.
+    permission_mode: Option<String>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct DefaultAgent {
+    base: Option<String>,
+    lead: Option<bool>,
+    /// Placeholders: `{employees_dir}`, `{name}`.
+    state_file: Option<String>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Defaults {
+    launch: Option<Launch>,
+    agent: Option<DefaultAgent>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Agent {
+    /// Only `coordinator` (needs reports_to); the role is otherwise derived.
+    role: Option<String>,
+    agent_type: Option<String>,
+    bucket: Option<String>,
+    state_file: Option<String>,
+    supervised: Option<bool>,
+    base: Option<String>,
+    lead: Option<bool>,
+    enabled: Option<bool>,
+    model: Option<String>,
+    extra_tools: Option<Vec<String>>,
+    permission_mode: Option<String>,
+    /// `all` or the name of an `approval_policies` entry.
+    approvals: Option<String>,
+    /// `true` marks the built-in supervisor.
+    builtin: Option<bool>,
+    skill: Option<String>,
+    /// Built-in only: `recommended`.
+    strategy: Option<String>,
+    /// Built-in only: `60s`, `5m`, `1h`, `1d`.
+    #[schemars(regex(pattern = r"^[1-9][0-9]*[smhd]$"))]
+    every: Option<String>,
+    reports_to: Option<String>,
+    skills: Option<Vec<String>>,
+    /// Old names of this agent (renamed in place by apply).
+    renamed_from: Option<Vec<String>>,
+    /// Old names whose ledger items move to this agent.
+    merged_from: Option<Vec<String>>,
+    /// Names declared under `subagents`.
+    subagents: Option<Vec<String>>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Loop {
+    agent: Option<String>,
+    #[schemars(regex(pattern = r"^[1-9][0-9]*[mhd]$"))]
+    every: Option<String>,
+    skill: Option<String>,
+    enabled: Option<bool>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Window {
+    gap: Option<u32>,
+    /// `day` or `quiet`.
+    when: Option<String>,
+    days: Option<Vec<u8>>,
+    /// `[start, end]`, 0..24.
+    hours: Option<Vec<u8>>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Schedule {
+    /// `interval` or `slots`.
+    kind: Option<String>,
+    /// Always `co-ceo`.
+    target: Option<String>,
+    prompt: Option<String>,
+    days: Option<Vec<u8>>,
+    hours: Option<Vec<u8>>,
+    skip_status: Option<Vec<String>>,
+    enabled: Option<bool>,
+    checkpoint: Option<String>,
+    windows: Option<Vec<Window>>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Rule {
+    herdr: Option<Vec<String>>,
+    state: Option<String>,
+    output: Option<String>,
+    /// `leave`, `restart`, `rearm`, `route_proposal` or `alert`.
+    action: Option<String>,
+    note: Option<String>,
+    recheck_output: Option<String>,
+    recheck_wait: Option<u32>,
+    alert_key: Option<String>,
+    alert_text: Option<String>,
+    fail_alert_text: Option<String>,
+    nudge_after: Option<u32>,
+    decided_regex: Option<String>,
+    decided_lines: Option<u32>,
+    route_text: Option<String>,
+    nudge_text: Option<String>,
+    min_gap: Option<u32>,
+    unless_state_changed: Option<Value>,
+    prompt_suffix: Option<String>,
+    cooldown: Option<u32>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Keepalive {
+    notify_gap: u32,
+    resume_prompt: String,
+    coceo_names: Vec<String>,
+    coceo_regex: String,
+    login_tail_lines: u32,
+    rearm_owns_idle: Option<bool>,
+    /// `none`, `log` (default), `pause` or `stop`.
+    disabled_action: Option<String>,
+    disabled_stop_grace_min: Option<u32>,
+    disabled_pause_prompt: Option<String>,
+    rules: Option<Map<Rule>>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Repo {
+    /// Allowed only for repos listed in `HERDR_DECLARE_AUTO_MERGE_REPOS`.
+    auto_merge: Option<bool>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Runtime {
+    globals: Option<Map<Value>>,
+    lead_alarm: Option<Map<Value>>,
+    watchdog: Option<Map<Value>>,
+    ledger: Option<Map<Value>>,
+    relay: Option<Map<Value>>,
+    rotate: Option<Map<Value>>,
+    plans: Option<Map<Value>>,
+    front_guard: Option<Map<Value>>,
+    repos: Option<Map<Repo>>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Tier {
+    tools: Option<Vec<String>>,
+    bash: Option<Vec<String>>,
+    outside_cwd: Option<bool>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct ApprovalPolicyDecl {
+    /// `recommended`.
+    strategy: Option<String>,
+    /// `off`, `shadow` or `live`.
+    hooks: Option<String>,
+    /// `off`, `shadow` or `live`.
+    screen: Option<String>,
+    tier0: Option<Tier>,
+    tier2: Option<Tier>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct WorldDecl {
+    cwd: String,
+    worktree: Option<String>,
+    bucket: Option<String>,
+    skills: Option<Vec<String>>,
+    subagents: Option<Vec<String>>,
+    brain: Option<bool>,
+    approvals: Option<String>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct PluginDecl {
+    id: Option<String>,
+    min_herdr_version: Option<String>,
+    path: Option<String>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct KeyDecl {
+    key: String,
+    description: Option<String>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct JobDecl {
+    /// `pane` or `launchd`.
+    runner: String,
+    /// `60s`, `5m`, `1h`.
+    #[schemars(regex(pattern = r"^[1-9][0-9]*[smhd]$"))]
+    interval: Option<String>,
+    command: Vec<String>,
+    #[schemars(regex(pattern = r"^[1-9][0-9]*[smhd]$"))]
+    timeout: Option<String>,
+    env: Option<Map<String>>,
+    label: Option<String>,
+    bootstrap_only: Option<bool>,
+    /// `messages` or `drive`; needs `runner: pane`.
+    touches: Option<Vec<String>>,
+}
+
+/// Declarative herdr workspace: agent hierarchy, skills, loops, schedules, keepalive rules and
+/// runtime plumbing.
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "herdr-declare manifest")]
+#[allow(dead_code)]
+struct ManifestSchema {
+    /// Always 1.
+    #[schemars(range(min = 1, max = 1))]
+    version: u8,
+    workspace: Option<Workspace>,
+    defaults: Option<Defaults>,
+    agents: Map<Agent>,
+    /// skill name -> source dir holding SKILL.md.
+    skills: Option<Map<String>>,
+    loops: Option<Map<Loop>>,
+    schedules: Option<Map<Schedule>>,
+    keepalive: Option<Keepalive>,
+    runtime: Runtime,
+    /// subagent name -> source path of `<name>.md`.
+    subagents: Option<Map<String>>,
+    approval_policies: Option<Map<ApprovalPolicyDecl>>,
+    worlds: Option<Map<WorldDecl>>,
+    plugin: Option<PluginDecl>,
+    /// action (`plan apply open-world queue talk ask-here`) -> key binding.
+    keys: Option<Map<KeyDecl>>,
+    jobs: Option<Map<JobDecl>>,
+    queue: Option<Map<Value>>,
+    channels: Option<Map<Value>>,
+    brain: Option<Map<Value>>,
+    plugins: Option<Map<Value>>,
+}
+
+/// The manifest JSON Schema.
+pub fn json_schema() -> Value {
+    let schema = schemars::schema_for!(ManifestSchema);
+    let mut v = serde_json::to_value(&schema).unwrap_or(Value::Null);
+    tidy(&mut v);
+    if let Value::Object(o) = &mut v {
+        o.insert("$id".into(), Value::String("herdr-declare.schema.json".into()));
+    }
+    v
+}
+
+/// Optional fields are plain (a YAML null never needs to validate); drop machine integer bounds.
+fn tidy(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            if let Some(Value::Array(any)) = o.get("anyOf") {
+                let non_null: Vec<Value> =
+                    any.iter().filter(|x| x.get("type") != Some(&Value::String("null".into()))).cloned().collect();
+                if non_null.len() == 1 && any.len() == 2 {
+                    let one = non_null.into_iter().next().unwrap();
+                    o.shift_remove("anyOf");
+                    if let Value::Object(inner) = one {
+                        for (k, x) in inner {
+                            o.insert(k, x);
+                        }
+                    }
+                }
+            }
+            if let Some(Value::String(f)) = o.get("format") {
+                if f.starts_with("uint") || f.starts_with("int") {
+                    o.shift_remove("format");
+                }
+            }
+            if o.get("minimum") == Some(&Value::from(0)) && o.get("type") == Some(&Value::String("integer".into())) {
+                o.shift_remove("minimum");
+            }
+            if o.get("type") == Some(&Value::from(vec!["string", "null"])) {
+                o.insert("type".into(), "string".into());
+            }
+            for x in o.values_mut() {
+                tidy(x);
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(tidy),
+        _ => {}
+    }
+}

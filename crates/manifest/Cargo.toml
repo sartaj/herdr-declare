@@ -1,0 +1,15 @@
+[package]
+name = "hd-manifest"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+yaml-rust2 = { workspace = true }
+indexmap = { workspace = true }
+schemars = { workspace = true }
+fancy-regex = { workspace = true }
+regex = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }

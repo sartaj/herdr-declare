@@ -1,0 +1,102 @@
+# herdr-plugin.toml: the herdr-declare plugin (declared agents, loops and approvals for herdr).
+# This file sits at the root of the plugin repo. Run `herdr-declare up` after a clone: it runs [[build]] (which
+# `herdr plugin link` skips) and then links this directory. herdr 0.9 does not bind keys from a manifest: the `keys`
+# block of the declare manifest renders [[keys.command]] entries into config.toml (`herdr-declare apply`).
+# Entry points find the managed repo through the root `up` recorded, HERDR_DECLARE_ROOT, or the cwd.
+
+id = "herdr-declare"
+name = "herdr-declare"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+platforms = ["macos"]
+description = "Declare herdr agents, loops, approval policies and key bindings in a YAML manifest."
+
+[[build]]
+command = ["/bin/sh", "-c", "PATH=\"$HOME/.cargo/bin:$PATH\" cargo build --release --manifest-path Cargo.toml -p herdr-declare"]
+
+# Runs when herdr loads the plugin: doctor (log only), then the runner pane if it is down.
+[[startup]]
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" startup"]
+
+[[actions]]
+id = "plan"
+title = "herdr-declare: plan"
+description = "Show what apply would change."
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" action plan"]
+
+[[actions]]
+id = "apply"
+title = "herdr-declare: apply"
+description = "Make herdr match the manifest."
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" action apply"]
+
+[[actions]]
+id = "open-world"
+title = "herdr-declare: open world"
+description = "Pick a world and open it in a new tab."
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" action open-world"]
+
+[[actions]]
+id = "queue"
+title = "herdr-declare: queue"
+description = "Open the approval queue."
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" action queue"]
+
+[[actions]]
+id = "talk"
+title = "herdr-declare: talk"
+description = "Send a line to the co-CEO."
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" action talk"]
+
+[[actions]]
+id = "ask-here"
+title = "herdr-declare: ask here"
+description = "Show the approval suggestion for this pane."
+contexts = ["pane", "workspace"]
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" action ask-here"]
+
+[[panes]]
+id = "plan"
+title = "herdr-declare plan"
+placement = "popup"
+width = "90%"
+height = "80%"
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" plan --pager"]
+
+[[panes]]
+id = "world-picker"
+title = "herdr-declare: open world"
+placement = "popup"
+width = "60%"
+height = 20
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" open --pick"]
+
+[[panes]]
+id = "queue"
+title = "herdr-declare queue"
+placement = "popup"
+width = "90%"
+height = "80%"
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" queue --popup"]
+
+[[panes]]
+id = "talk"
+title = "herdr-declare talk"
+placement = "popup"
+width = "70%"
+height = 5
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" talk"]
+
+[[panes]]
+id = "ask-here"
+title = "herdr-declare ask here"
+placement = "popup"
+width = "80%"
+height = "60%"
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" ask-here"]
+
+[[panes]]
+id = "runner"
+title = "herdr-declare"
+placement = "tab"
+command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" runner"]
