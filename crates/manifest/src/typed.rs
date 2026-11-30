@@ -413,7 +413,8 @@ impl Manifest {
                             target: opt_str(e.get("target")),
                         }).collect()).unwrap_or_default(),
                     }),
-                    ui: s.get("ui").map(|u| crate::ui::parse("", u, None).0).unwrap_or_default(),
+                    // validated on load; the same parser, with the declared secret names, so no step is dropped
+                    ui: s.get("ui").map(|u| crate::ui::parse("", u, s.get("secrets").filter(|x| x.is_map()).map(|x| strs(x.get("names"))).as_deref()).0).unwrap_or_default(),
                     android_host_emulator: s.get("android").and_then(|a| a.get("emulator")).and_then(|e| e.as_str()) == Some("host"),
                     name,
                 }

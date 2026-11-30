@@ -485,6 +485,20 @@ impl<'a> Declare<'a> {
         drv.wait_ready(&m.name, Duration::from_secs(300)).map_err(|e| e.to_string())
     }
 
+    /// `plan` lines for the `ui` sequences that `machine up` would run: `once` ones not yet recorded, `always` ones.
+    fn say_ui_pending(&mut self, m: &VmDecl, rec: Option<&Value>, running: bool) {
+        for s in &m.ui {
+            let pending = match s.run {
+                hmc::ui::RunMode::Once => rec.and_then(|r| r.get("ui")).and_then(|u| u.get(&s.name)).is_none(),
+                hmc::ui::RunMode::Always => true,
+                hmc::ui::RunMode::Manual => false,
+            };
+            if pending && running {
+                self.say("~", &format!("machine {} ui: {} ({}, runs on machine up)", m.name, s.name, s.run.as_str()));
+            }
+        }
+    }
+
     fn machine_record(m: &VmDecl, provisioned: Vec<String>, origin: &str, now: i64) -> Value {
         let dirs: Map<String, Value> = m.dirs.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
         json!({"driver": m.driver, "image": m.image, "cpu": m.cpu, "memory_mb": m.memory_mb, "disk_gb": m.disk_gb,
@@ -551,6 +565,7 @@ impl<'a> Declare<'a> {
             let info = info.expect("checked");
             let Some(rec) = rec else {
                 self.say("=", &format!("adopt machine {} (a tart VM of that name exists)", m.name));
+                self.say_ui_pending(m, None, info.running);
                 if self.apply {
                     // an adopted VM was set up by hand: its provision is taken as done
                     let done: Vec<String> = steps.iter().map(|s| s.id.clone()).collect();
@@ -628,16 +643,7 @@ impl<'a> Declare<'a> {
             if need_moshi && info.running {
                 self.say("~", &format!("machine {} moshi (pair, hooks, service)", m.name));
             }
-            for s in &m.ui {
-                let pending = match s.run {
-                    hmc::ui::RunMode::Once => rec.get("ui").and_then(|u| u.get(&s.name)).is_none(),
-                    hmc::ui::RunMode::Always => true,
-                    hmc::ui::RunMode::Manual => false,
-                };
-                if pending && info.running {
-                    self.say("~", &format!("machine {} ui: {} ({}, runs on machine up)", m.name, s.name, s.run.as_str()));
-                }
-            }
+            self.say_ui_pending(m, Some(&rec), info.running);
             if !self.apply {
                 continue;
             }

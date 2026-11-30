@@ -1,5 +1,5 @@
 //! `ui:` on a machine: named sequences of steps (see `hd_machine::ui`), parsed from the manifest node.
-use hd_machine::ui::{parse_duration_ms, validate_steps, RunMode, Sequence, Step, DEFAULT_TIMEOUT_MS};
+use hd_machine::ui::{parse_duration_ms, RunMode, Sequence, Step, DEFAULT_TIMEOUT_MS};
 use std::collections::HashSet;
 
 use crate::node::{Key, Node};
@@ -145,9 +145,15 @@ pub fn parse(wh: &str, n: &Node, secrets_names: Option<&[String]>) -> (Vec<Seque
             }
             _ => e.push(format!("{ws}: steps must be a non-empty list")),
         }
-        if steps.len() == sm.get(&Key::s("steps")).and_then(|s| s.as_seq()).map_or(0, |s| s.len()) {
-            for p in validate_steps(&steps) {
-                e.push(format!("{ws}: {p}"));
+        // the safety rule, checked on the raw steps so a typo elsewhere does not hide it
+        let acts: Vec<Option<&str>> = sm
+            .get(&Key::s("steps"))
+            .and_then(|s| s.as_seq())
+            .map(|s| s.iter().map(|it| it.as_map().and_then(|m| m.keys().filter_map(|k| k.as_str()).find(|k| ACTIONS.contains(k)))).collect())
+            .unwrap_or_default();
+        for (i, a) in acts.iter().enumerate() {
+            if *a == Some("type_secret") && !(i > 0 && matches!(acts[i - 1], Some("wait_text") | Some("click_text"))) {
+                e.push(format!("{ws} step {}: type_secret must come right after a wait_text or click_text step (so the secret is only typed once the expected screen is confirmed)", i + 1));
             }
         }
         out.push(Sequence { name, run, check, steps });

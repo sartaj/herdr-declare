@@ -318,7 +318,7 @@ fn run_ui_seq(c: &Ctx, seq: &hmc::ui::Sequence, force: bool) -> Result<(), Strin
     let env = hmc::ui::UiEnv { tart: &c.drv, vm: &c.decl.name, secrets_prefix: c.decl.secrets.as_ref().map(|s| s.prefix.as_str()), moshi: c.decl.moshi.is_some() };
     let record = |how: &str| {
         with_state(c, |st| {
-            if let Some(o) = st.section_mut("machines").get_mut(&c.decl.name).and_then(Value::as_object_mut) {
+            if let Some(o) = st.section_mut("machines").entry(c.decl.name.clone()).or_insert_with(|| json!({"provisioned": []})).as_object_mut() {
                 let u = o.entry("ui").or_insert_with(|| json!({}));
                 if let Some(uo) = u.as_object_mut() {
                     uo.insert(seq.name.clone(), json!({"how": how, "done_at": iso(now())}));
