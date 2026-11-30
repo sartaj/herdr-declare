@@ -124,6 +124,20 @@ struct AndroidDecl {
 #[derive(JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
+struct MoshiDecl {
+    /// Secret name (must be in secrets.names) holding the pairing token from the Moshi app.
+    pair_token: String,
+    /// Agents for `moshi-hook install --target`, default `[claude]`.
+    hooks: Option<Vec<String>>,
+    /// Run `moshi-hook host setup` so the phone can SSH and Mosh in.
+    host_access: Option<bool>,
+    /// Display name in Moshi, default the machine name.
+    name: Option<String>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 struct MachineDecl {
     /// `tart`. At most 2 macOS machines per Mac.
     driver: Option<String>,
@@ -143,6 +157,8 @@ struct MachineDecl {
     provision: Option<Provision>,
     secrets: Option<VmSecretsDecl>,
     android: Option<AndroidDecl>,
+    /// Moshi phone terminal: mosh, moshi-hook pairing, agent hooks and the daemon in the guest.
+    moshi: Option<MoshiDecl>,
 }
 
 #[derive(JsonSchema, Deserialize)]

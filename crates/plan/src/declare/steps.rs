@@ -430,7 +430,15 @@ impl<'a> Declare<'a> {
             names: sc.names.clone(),
             env_vars: sc.env_vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
             files: sc.files.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            // the Moshi pairing token comes from the phone: it may not be in gopass yet
+            optional: m.moshi.iter().map(|x| x.pair_token.clone()).collect(),
         })
+    }
+
+    fn machine_moshi_spec(m: &VmDecl) -> Option<hmc::moshi::MoshiSpec> {
+        let x = m.moshi.as_ref()?;
+        let prefix = m.secrets.as_ref()?.prefix.clone();
+        Some(hmc::moshi::MoshiSpec { machine: m.name.clone(), prefix, pair_token: x.pair_token.clone(), hooks: x.hooks.clone(), host_access: x.host_access, name: x.name.clone() })
     }
 
     fn machine_provision_spec(m: &VmDecl) -> hmc::provision::ProvisionSpec {
@@ -440,6 +448,7 @@ impl<'a> Declare<'a> {
             run: m.provision.run.clone(),
             herdr: m.provision.herdr,
             secrets: m.secrets.is_some(),
+            moshi: m.moshi.is_some(),
         }
     }
 
@@ -590,6 +599,10 @@ impl<'a> Declare<'a> {
             if need_secrets && info.running {
                 self.say("~", &format!("machine {} secrets (not synced yet)", m.name));
             }
+            let need_moshi = Self::machine_moshi_spec(m).is_some_and(|ms| !ms.is_done(Some(&rec)));
+            if need_moshi && info.running {
+                self.say("~", &format!("machine {} moshi (pair, hooks, service)", m.name));
+            }
             if !self.apply {
                 continue;
             }
@@ -616,7 +629,7 @@ impl<'a> Declare<'a> {
             }
             let was_running = info.running && !(hardware || restart);
             if was_running {
-                if !pending.is_empty() || need_secrets {
+                if !pending.is_empty() || need_secrets || need_moshi {
                     self.machine_finish(st, &drv, m, &steps, &pspec, secrets.as_ref());
                 }
             } else {
@@ -701,9 +714,36 @@ impl<'a> Declare<'a> {
                         o.insert("secrets".into(), json!({"prefix": s.prefix, "recipient": r.recipient, "names": r.names, "synced_at": iso(self.sup.now)}));
                     }
                     self.dlog("co-ceo", &format!("machine {} secrets synced ({} names)", m.name, r.names.len()), "declare.machine");
+                    if !r.absent.is_empty() {
+                        self.say("!", &format!("machine {}: not in the Mac's gopass yet: {}", m.name, r.absent.join(", ")));
+                    }
+                    self.machine_moshi(st, drv, m);
                 }
                 Err(e) => self.say("!", &format!("machine {}: secrets: {e}", m.name)),
             }
+        }
+    }
+
+    /// The `moshi:` stage, once the secrets are in the guest. Recorded in state.json when it completes; a missing
+    /// pairing token skips it (retried on the next apply), a failure is reported and retried too.
+    fn machine_moshi(&mut self, st: &mut State, drv: &hmc::Tart, m: &VmDecl) {
+        let Some(ms) = Self::machine_moshi_spec(m) else { return };
+        if ms.is_done(st.section("machines").get(&m.name)) {
+            return;
+        }
+        match hmc::moshi::stage(drv, &m.name, &ms) {
+            Ok(hmc::moshi::Outcome::Skipped(why)) => self.say("!", &format!("machine {}: moshi skipped, {why}", m.name)),
+            Ok(hmc::moshi::Outcome::Done(lines)) => {
+                for l in &lines {
+                    self.say("=", &format!("machine {} moshi: {l}", m.name));
+                }
+                if let Some(o) = st.section_mut("machines").get_mut(&m.name).and_then(Value::as_object_mut) {
+                    o.insert("moshi".into(), ms.record(&iso(self.sup.now)));
+                }
+                self.save_now(st);
+                self.dlog("co-ceo", &format!("machine {} moshi set up", m.name), "declare.machine");
+            }
+            Err(e) => self.say("!", &format!("machine {}: moshi: {e}", m.name)),
         }
     }
 

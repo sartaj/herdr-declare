@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod moshi;
 pub mod proc;
 pub mod provision;
 pub mod secrets;

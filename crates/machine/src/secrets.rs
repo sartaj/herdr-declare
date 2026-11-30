@@ -27,6 +27,9 @@ pub struct SecretsSpec {
     pub env_vars: Vec<(String, String)>,
     /// (guest path, secret name)
     pub files: Vec<(String, String)>,
+    /// Names in `names` that may be absent from the Mac's gopass for now (a secret still to come, like the
+    /// Moshi pairing token): synced when present, skipped, not an error, when not.
+    pub optional: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -34,6 +37,8 @@ pub struct SyncReport {
     /// The guest's age public key (public by design).
     pub recipient: String,
     pub names: Vec<String>,
+    /// Optional names that were not in the Mac's gopass.
+    pub absent: Vec<String>,
 }
 
 fn gopass_bin() -> String {
@@ -169,10 +174,15 @@ fn names_in(dir: &Path) -> Vec<String> {
 
 /// The sub-store as one tar (every file in it is age-encrypted).
 pub fn export(s: &SecretsSpec) -> Result<Vec<u8>> {
+    export_with_absent(s).map(|(t, _)| t)
+}
+
+fn export_with_absent(s: &SecretsSpec) -> Result<(Vec<u8>, Vec<String>)> {
     // creates and mounts the sub-store when it is not there yet, so `gopass insert` has a place to write
     let dir = ensure_substore(&s.prefix)?;
     let have = names_in(&dir);
-    let missing: Vec<&String> = s.names.iter().filter(|n| !have.contains(n)).collect();
+    let absent: Vec<String> = s.names.iter().filter(|n| !have.contains(n) && s.optional.contains(n)).cloned().collect();
+    let missing: Vec<&String> = s.names.iter().filter(|n| !have.contains(n) && !s.optional.contains(n)).collect();
     if !missing.is_empty() {
         return Err(Error::msg(format!(
             "secrets missing from {}: {} (add each with `gopass insert {}/<name>`)",
@@ -187,16 +197,16 @@ pub fn export(s: &SecretsSpec) -> Result<Vec<u8>> {
     if !o.ok() {
         return Err(Error::Cmd { what: "tar".into(), code: o.code, detail: o.err_str() });
     }
-    Ok(o.stdout)
+    Ok((o.stdout, absent))
 }
 
-fn guest_sh(d: &dyn Driver, vm: &str, script: &str, args: &[&str], stdin: Option<&[u8]>) -> Result<Out> {
+pub(crate) fn guest_sh(d: &dyn Driver, vm: &str, script: &str, args: &[&str], stdin: Option<&[u8]>) -> Result<Out> {
     let mut argv: Vec<String> = ["/bin/bash", "-c", script, "hd-guest"].map(String::from).to_vec();
     argv.extend(args.iter().map(|s| s.to_string()));
     d.exec(vm, &argv, stdin, Duration::from_secs(600))
 }
 
-fn guest_check(o: Out, what: &str) -> Result<Out> {
+pub(crate) fn guest_check(o: Out, what: &str) -> Result<Out> {
     if o.ok() {
         return Ok(o);
     }
@@ -291,7 +301,11 @@ pub fn sync(d: &dyn Driver, vm: &str, s: &SecretsSpec) -> Result<SyncReport> {
         // re-encrypts the sub-store for the added key; needs the Mac's own age identity to be unlockable
         gopass_ok(&["recipients", "add", "--store", &s.prefix, "--force", &key])?;
     }
-    let tar = export(s)?;
-    import(d, vm, s, &tar)?;
-    Ok(SyncReport { recipient: key, names: s.names.clone() })
+    let (tar, absent) = export_with_absent(s)?;
+    // an absent optional secret is not rendered anywhere: only the env vars and files that use it are skipped
+    let mut live = s.clone();
+    live.env_vars.retain(|(_, n)| !absent.contains(n));
+    live.files.retain(|(_, n)| !absent.contains(n));
+    import(d, vm, &live, &tar)?;
+    Ok(SyncReport { recipient: key, names: s.names.iter().filter(|n| !absent.contains(n)).cloned().collect(), absent })
 }

@@ -15,6 +15,8 @@ pub struct ProvisionSpec {
     pub herdr: bool,
     /// The machine has secrets: gopass and age go in too.
     pub secrets: bool,
+    /// The machine has a `moshi:` block: mosh and moshi-hook go in (tap first).
+    pub moshi: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +32,13 @@ pub fn steps(s: &ProvisionSpec) -> Vec<Step> {
     let mut brew: Vec<String> = s.brew.clone();
     if s.secrets {
         for p in ["gopass", "age"] {
+            if !brew.iter().any(|b| b == p) {
+                brew.push(p.into());
+            }
+        }
+    }
+    if s.moshi {
+        for p in ["mosh", crate::moshi::FORMULA] {
             if !brew.iter().any(|b| b == p) {
                 brew.push(p.into());
             }
@@ -64,6 +73,18 @@ fn zsh(script: &str, args: &[&str]) -> Vec<String> {
     a
 }
 
+/// `$1` is a formula, or `user/tap/formula`: the tap goes in first, and when this brew refuses an untrusted tap
+/// only that formula is trusted (the way the host did it) and the install is retried.
+const BREW_SCRIPT: &str = r#"case "$1" in
+  */*/*)
+    brew list --formula "${1##*/}" >/dev/null 2>&1 && exit 0
+    brew tap "${1%/*}"
+    brew install "$1" || { brew trust --formula "$1" && brew install "$1"; }
+    ;;
+  *) brew list "$1" >/dev/null 2>&1 || brew install "$1" ;;
+esac
+"#;
+
 const HERDR_SCRIPT: &str = r#"set -e
 brew list herdr >/dev/null 2>&1 || brew install herdr
 command -v cargo >/dev/null || brew install rust
@@ -79,7 +100,7 @@ herdr-declare --version
 
 pub fn run_step(d: &dyn Driver, vm: &str, step: &Step, s: &ProvisionSpec) -> Result<()> {
     let argv = if let Some(p) = step.id.strip_prefix("brew:") {
-        zsh("brew list \"$1\" >/dev/null 2>&1 || brew install \"$1\"", &[p])
+        zsh(BREW_SCRIPT, &[p])
     } else if let Some(p) = step.id.strip_prefix("npm:") {
         zsh("npm install -g \"$1\"", &[p])
     } else if step.id == "herdr" {

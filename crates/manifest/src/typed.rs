@@ -108,6 +108,18 @@ pub struct VmSecrets {
     pub files: IndexMap<String, String>,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct VmMoshi {
+    /// Secret name (listed in secrets.names) with the Moshi pairing token.
+    pub pair_token: String,
+    /// `moshi-hook install --target` values.
+    pub hooks: Vec<String>,
+    /// Run `moshi-hook host setup` (SSH/Mosh access from the phone).
+    pub host_access: bool,
+    /// Display name in Moshi; the machine name by default.
+    pub name: String,
+}
+
 /// A declared VM. Not `Machine`: that is the host the manifest loads on.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct VmDecl {
@@ -125,6 +137,7 @@ pub struct VmDecl {
     pub dirs: IndexMap<String, String>,
     pub provision: VmProvision,
     pub secrets: Option<VmSecrets>,
+    pub moshi: Option<VmMoshi>,
     pub android_host_emulator: bool,
 }
 
@@ -326,6 +339,15 @@ impl Manifest {
                         names: strs(x.get("names")),
                         env_vars: str_map(x.get("env_vars")),
                         files: str_map(x.get("files")),
+                    }),
+                    moshi: s.get("moshi").filter(|x| x.is_map()).map(|x| {
+                        let hooks = strs(x.get("hooks"));
+                        VmMoshi {
+                            pair_token: opt_str(x.get("pair_token")).unwrap_or_default(),
+                            hooks: if hooks.is_empty() { vec!["claude".into()] } else { hooks },
+                            host_access: x.get("host_access").and_then(|b| b.as_bool()).unwrap_or(false),
+                            name: opt_str(x.get("name")).unwrap_or_else(|| name.clone()),
+                        }
                     }),
                     android_host_emulator: s.get("android").and_then(|a| a.get("emulator")).and_then(|e| e.as_str()) == Some("host"),
                     name,

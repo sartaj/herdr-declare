@@ -11,10 +11,11 @@ use crate::raw::loop_name_re;
 type Map_ = IndexMap<Key, Node>;
 
 pub const VM_DRIVERS: [&str; 1] = ["tart"];
-pub const VM_KEYS: [&str; 11] =
-    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android"];
+pub const VM_KEYS: [&str; 12] =
+    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi"];
 const PROVISION_KEYS: [&str; 4] = ["brew", "npm", "run", "herdr"];
 const SECRETS_KEYS: [&str; 5] = ["provider", "prefix", "names", "env_vars", "files"];
+const MOSHI_KEYS: [&str; 4] = ["pair_token", "hooks", "host_access", "name"];
 const SECRET_PROVIDERS: [&str; 1] = ["gopass"];
 const DISPLAYS: [&str; 2] = ["vnc", "none"];
 /// Apple's license, and the Virtualization framework, allow two macOS VMs per Mac.
@@ -31,6 +32,10 @@ fn secret_name_re() -> &'static Regex {
 fn env_name_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap())
+}
+fn hook_target_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^[a-z][a-z0-9-]*$").unwrap())
 }
 fn prefix_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -111,6 +116,39 @@ fn secrets_errors(wh: &str, n: &Node, e: &mut Vec<String>) {
                 Some(s) => e.push(format!("{wh}: secrets {key} {ks} uses {s}, which is not listed under names")),
                 None => e.push(format!("{wh}: secrets {key} {ks} must name a secret")),
             }
+        }
+    }
+}
+
+fn moshi_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>) {
+    let Some(m) = n.as_map() else {
+        e.push(format!("{wh}: moshi must be a map"));
+        return;
+    };
+    e.extend(unknown(&format!("{wh}: moshi"), m, &MOSHI_KEYS));
+    let listed: HashSet<&str> = secrets
+        .and_then(|s| s.get("names"))
+        .and_then(|n| n.as_seq())
+        .map(|s| s.iter().filter_map(|x| x.as_str()).collect())
+        .unwrap_or_default();
+    match m.get(&Key::s("pair_token")).and_then(|t| t.as_str()) {
+        None => e.push(format!("{wh}: moshi pair_token must name a secret (the pairing token from the Moshi app)")),
+        Some(t) if secrets.is_none() => e.push(format!("{wh}: moshi pair_token {t} needs a secrets block that lists it under names")),
+        Some(t) if !listed.contains(t) => e.push(format!("{wh}: moshi pair_token {t} is not listed under secrets names")),
+        Some(_) => {}
+    }
+    if let Some(h) = m.get(&Key::s("hooks")) {
+        match h.as_seq() {
+            Some(s) if s.iter().all(|x| x.as_str().is_some_and(|t| hook_target_re().is_match(t))) => {}
+            _ => e.push(format!("{wh}: moshi hooks must be a list of agent names like claude, codex")),
+        }
+    }
+    if m.get(&Key::s("host_access")).is_some_and(|b| b.as_bool().is_none()) {
+        e.push(format!("{wh}: moshi host_access must be true or false"));
+    }
+    if let Some(nm) = m.get(&Key::s("name")) {
+        if !nm.as_str().is_some_and(|t| !t.trim().is_empty() && t.len() <= 64 && !t.chars().any(char::is_control)) {
+            e.push(format!("{wh}: moshi name must be a short display name"));
         }
     }
 }
@@ -196,6 +234,9 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
     }
     if let Some(s) = m.get(&Key::s("secrets")) {
         secrets_errors(&wh, s, e);
+    }
+    if let Some(mo) = m.get(&Key::s("moshi")) {
+        moshi_errors(&wh, mo, m.get(&Key::s("secrets")), e);
     }
     if let Some(a) = m.get(&Key::s("android")) {
         match a.as_map() {

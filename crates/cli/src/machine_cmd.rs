@@ -103,7 +103,15 @@ fn secrets_spec(m: &hm::VmDecl) -> Option<hmc::secrets::SecretsSpec> {
         names: s.names.clone(),
         env_vars: s.env_vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         files: s.files.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        // the Moshi pairing token comes from the phone: it may not be in gopass yet
+        optional: m.moshi.iter().map(|x| x.pair_token.clone()).collect(),
     })
+}
+
+fn moshi_spec(m: &hm::VmDecl) -> Option<hmc::moshi::MoshiSpec> {
+    let x = m.moshi.as_ref()?;
+    let prefix = m.secrets.as_ref()?.prefix.clone();
+    Some(hmc::moshi::MoshiSpec { machine: m.name.clone(), prefix, pair_token: x.pair_token.clone(), hooks: x.hooks.clone(), host_access: x.host_access, name: x.name.clone() })
 }
 
 fn pspec(m: &hm::VmDecl) -> hmc::provision::ProvisionSpec {
@@ -113,6 +121,7 @@ fn pspec(m: &hm::VmDecl) -> hmc::provision::ProvisionSpec {
         run: m.provision.run.clone(),
         herdr: m.provision.herdr,
         secrets: m.secrets.is_some(),
+        moshi: m.moshi.is_some(),
     }
 }
 
@@ -208,11 +217,34 @@ fn provision_and_secrets(c: &Ctx) -> Result<(), String> {
     if let Some(s) = secrets_spec(m) {
         let r = hmc::secrets::sync(&c.drv, &m.name, &s).map_err(|e| format!("secrets: {e}"))?;
         println!("secrets {}: {} names synced (guest key {})", m.name, r.names.len(), r.recipient);
+        if !r.absent.is_empty() {
+            println!("secrets {}: not in the Mac's gopass yet: {}", m.name, r.absent.join(", "));
+        }
         with_state(c, |st| {
             if let Some(o) = st.section_mut("machines").get_mut(&m.name).and_then(Value::as_object_mut) {
                 o.insert("secrets".into(), json!({"prefix": s.prefix, "recipient": r.recipient, "names": r.names, "synced_at": iso(now())}));
             }
         })?;
+    }
+    if let Some(ms) = moshi_spec(m) {
+        let rec = with_state(c, |st| st.section("machines").get(&m.name).cloned())?;
+        if ms.is_done(rec.as_ref()) {
+            println!("moshi {}: already set up", m.name);
+        } else {
+            match hmc::moshi::stage(&c.drv, &m.name, &ms).map_err(|e| format!("moshi: {e}"))? {
+                hmc::moshi::Outcome::Skipped(why) => println!("moshi {}: skipped, {why}", m.name),
+                hmc::moshi::Outcome::Done(lines) => {
+                    for l in lines {
+                        println!("moshi {}: {l}", m.name);
+                    }
+                    with_state(c, |st| {
+                        if let Some(o) = st.section_mut("machines").get_mut(&m.name).and_then(Value::as_object_mut) {
+                            o.insert("moshi".into(), ms.record(&iso(now())));
+                        }
+                    })?;
+                }
+            }
+        }
     }
     Ok(())
 }
