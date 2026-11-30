@@ -1,0 +1,244 @@
+//! Secrets for a VM, from the Mac's gopass (age backend) into the guest's own gopass.
+//!
+//! Each machine has its own gopass sub-store, mounted at `herdr-vm/<machine>` (a separate folder, so its
+//! recipients are its own). The guest makes its own age key at first sync; the host adds that public key as a
+//! recipient of that sub-store only, and re-encrypts. The sub-store is then moved into the guest as one tar of
+//! age-encrypted files: nothing secret is ever plaintext on the move, in argv, in a log, in state.json or in
+//! the image. Inside the guest the env file and declared files are rendered from the guest's gopass.
+//! The Mac's store is never mounted into the guest, and the guest can decrypt this sub-store only.
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::proc::{self, Out, Spec};
+use crate::{Driver, Error, Result};
+
+const SHORT: Duration = Duration::from_secs(120);
+/// Where the guest keeps its own key material and rendered output.
+pub const GUEST_DIR: &str = "~/.herdr-vm";
+
+#[derive(Clone, Debug)]
+pub struct SecretsSpec {
+    pub machine: String,
+    /// The sub-store mount, `herdr-vm/<machine>`.
+    pub prefix: String,
+    /// Every secret the machine may use.
+    pub names: Vec<String>,
+    /// (env var, secret name)
+    pub env_vars: Vec<(String, String)>,
+    /// (guest path, secret name)
+    pub files: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SyncReport {
+    /// The guest's age public key (public by design).
+    pub recipient: String,
+    pub names: Vec<String>,
+}
+
+fn gopass_bin() -> String {
+    std::env::var("HERDR_DECLARE_GOPASS").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "gopass".into())
+}
+
+fn gopass(args: &[&str]) -> Result<Out> {
+    let argv: Vec<String> = std::iter::once(gopass_bin()).chain(args.iter().map(|s| s.to_string())).collect();
+    proc::run(&Spec { argv: &argv, stdin: None, env: &[("GOPASS_NO_REMINDERS".into(), "1".into())], timeout: SHORT })
+}
+
+fn gopass_ok(args: &[&str]) -> Result<Out> {
+    let o = gopass(args)?;
+    if o.ok() {
+        Ok(o)
+    } else {
+        // gopass never prints secret values on failure; the tail is enough to act on
+        let e = o.err_str();
+        let t: Vec<&str> = e.trim().lines().collect();
+        Err(Error::Cmd { what: format!("gopass {}", args.first().unwrap_or(&"")), code: o.code, detail: t[t.len().saturating_sub(4)..].join(" | ") })
+    }
+}
+
+fn is_age_key(s: &str) -> bool {
+    s.starts_with("age1") && s.len() > 20 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// The folder of the mounted sub-store, from `gopass config`.
+pub fn store_dir(prefix: &str) -> Result<Option<PathBuf>> {
+    let o = gopass_ok(&["config"])?;
+    let want = format!("mounts.{prefix}.path");
+    for l in o.out_str().lines() {
+        if let Some((k, v)) = l.split_once(" = ") {
+            if k.trim() == want {
+                return Ok(Some(crate::expand_home(v.trim())));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn default_store_dir(prefix: &str) -> Result<PathBuf> {
+    let o = gopass_ok(&["config"])?;
+    let root = o
+        .out_str()
+        .lines()
+        .find_map(|l| l.split_once(" = ").filter(|(k, _)| k.trim() == "mounts.path").map(|(_, v)| v.trim().to_string()))
+        .ok_or_else(|| Error::msg("gopass has no root store: run `gopass setup --crypto age` first"))?;
+    let root = match std::env::var("GOPASS_HOMEDIR").ok().filter(|h| !h.is_empty()) {
+        Some(h) if root.starts_with("~/") => PathBuf::from(h).join(&root[2..]),
+        _ => crate::expand_home(&root),
+    };
+    let parent = root.parent().ok_or_else(|| Error::msg("gopass root store path has no parent"))?;
+    Ok(parent.join(prefix.replace('/', "-")))
+}
+
+/// The sub-store, created and mounted when it is not there yet (the one thing this touches in the Mac's
+/// gopass besides adding a recipient to it).
+pub fn ensure_substore(prefix: &str) -> Result<PathBuf> {
+    if let Some(p) = store_dir(prefix)? {
+        return Ok(p);
+    }
+    let dir = default_store_dir(prefix)?;
+    gopass_ok(&["init", "--store", prefix, "--path", &dir.to_string_lossy(), "--crypto", "age", "--storage", "fs"])?;
+    store_dir(prefix)?.ok_or_else(|| Error::msg(format!("gopass did not mount {prefix}")))
+}
+
+fn recipients_of(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join(".age-recipients"))
+        .map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| is_age_key(l)).collect())
+        .unwrap_or_default()
+}
+
+/// Secret names in the sub-store, relative to the prefix.
+pub fn host_names(prefix: &str) -> Result<Vec<String>> {
+    let o = gopass_ok(&["ls", "--flat", prefix])?;
+    Ok(o.out_str().lines().filter_map(|l| l.trim().strip_prefix(&format!("{prefix}/")).map(String::from)).collect())
+}
+
+/// The sub-store as one tar (every file in it is age-encrypted).
+pub fn export(s: &SecretsSpec) -> Result<Vec<u8>> {
+    let dir = store_dir(&s.prefix)?.ok_or_else(|| {
+        Error::msg(format!("no gopass sub-store {} yet: `herdr-declare machine up {}` creates it, then `gopass insert {}/<name>`", s.prefix, s.machine, s.prefix))
+    })?;
+    let have = host_names(&s.prefix)?;
+    let missing: Vec<&String> = s.names.iter().filter(|n| !have.contains(n)).collect();
+    if !missing.is_empty() {
+        return Err(Error::msg(format!(
+            "secrets missing from {}: {} (add each with `gopass insert {}/<name>`)",
+            s.prefix,
+            missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", "),
+            s.prefix
+        )));
+    }
+    let argv: Vec<String> =
+        ["tar", "--exclude=.git", "-C", &dir.to_string_lossy(), "-cf", "-", "."].map(String::from).to_vec();
+    let o = proc::run(&Spec { argv: &argv, stdin: None, env: &[], timeout: SHORT })?;
+    if !o.ok() {
+        return Err(Error::Cmd { what: "tar".into(), code: o.code, detail: o.err_str() });
+    }
+    Ok(o.stdout)
+}
+
+fn guest_sh(d: &dyn Driver, vm: &str, script: &str, args: &[&str], stdin: Option<&[u8]>) -> Result<Out> {
+    let mut argv: Vec<String> = ["/bin/bash", "-c", script, "hd-guest"].map(String::from).to_vec();
+    argv.extend(args.iter().map(|s| s.to_string()));
+    d.exec(vm, &argv, stdin, Duration::from_secs(600))
+}
+
+fn guest_check(o: Out, what: &str) -> Result<Out> {
+    if o.ok() {
+        return Ok(o);
+    }
+    let e = o.err_str();
+    let t: Vec<&str> = e.trim().lines().collect();
+    Err(Error::Cmd { what: what.into(), code: o.code, detail: t[t.len().saturating_sub(4)..].join(" | ") })
+}
+
+const PRELUDE: &str = r#"set -e
+umask 077
+export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH GOPASS_NO_REMINDERS=1
+H="$HOME/.herdr-vm"
+mkdir -p "$H"
+"#;
+
+/// Guest: its own age key (made once, passphrase kept beside it, 0600) in gopass; prints the public key.
+fn script_key() -> String {
+    format!(
+        r#"{PRELUDE}
+command -v gopass >/dev/null || {{ echo "gopass is not installed in the guest" >&2; exit 4; }}
+[ -s "$H/age.pass" ] || LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40 > "$H/age.pass"
+export GOPASS_AGE_PASSWORD="$(cat "$H/age.pass")"
+if ! gopass age identities 2>/dev/null | grep -q '^age1'; then
+  gopass setup --crypto age --storage fs --name herdr-vm --email vm@localhost </dev/null >/dev/null
+fi
+gopass age identities </dev/null 2>/dev/null | grep '^age1' | head -1
+"#
+    )
+}
+
+/// Guest: unpack the sub-store tar (arg 2, on stdin when "-") into its folder, mount it, then render the
+/// env file and the declared files from gopass. Args: prefix, then `ENV=name` words, `--`, then `path=name` words.
+fn script_import() -> String {
+    format!(
+        r#"{PRELUDE}
+export GOPASS_AGE_PASSWORD="$(cat "$H/age.pass")"
+prefix="$1"; shift
+dir="$H/store/$(printf %s "$prefix" | tr / _)"
+mkdir -p "$dir"
+find "$dir" -mindepth 1 -delete
+tar -C "$dir" -xf -
+gopass mounts </dev/null 2>/dev/null | grep -qF "$dir" || gopass mounts add "$prefix" "$dir" </dev/null >/dev/null
+tmp="$H/env.tmp"; : > "$tmp"
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+  var="${{1%%=*}}"; name="${{1#*=}}"
+  val="$(gopass -o show "$prefix/$name" </dev/null)" || {{ echo "secret $name not readable in the guest" >&2; rm -f "$tmp"; exit 3; }}
+  printf 'export %s=%q\n' "$var" "$val" >> "$tmp"
+  shift
+done
+[ "$1" = "--" ] && shift
+chmod 600 "$tmp"; mv "$tmp" "$H/env"
+for w in "$@"; do
+  path="${{w%%=*}}"; name="${{w#*=}}"
+  case "$path" in "~/"*) path="$HOME/${{path#\~/}}";; esac
+  mkdir -p "$(dirname "$path")"
+  gopass cat "$prefix/$name" </dev/null > "$path.tmp" || {{ echo "secret $name not readable in the guest" >&2; rm -f "$path.tmp"; exit 3; }}
+  chmod 600 "$path.tmp"; mv "$path.tmp" "$path"
+done
+for rc in "$HOME/.zprofile" "$HOME/.bash_profile"; do
+  grep -qF '.herdr-vm/env' "$rc" 2>/dev/null || printf '%s\n' '[ -f "$HOME/.herdr-vm/env" ] && . "$HOME/.herdr-vm/env"' >> "$rc"
+done
+"#
+    )
+}
+
+/// The guest's age public key, creating the key on first call.
+pub fn guest_key(d: &dyn Driver, vm: &str) -> Result<String> {
+    let o = guest_check(guest_sh(d, vm, &script_key(), &[], None)?, "guest age key")?;
+    let k = o.out_str().trim().to_string();
+    if is_age_key(&k) {
+        Ok(k)
+    } else {
+        Err(Error::msg("the guest did not report an age public key"))
+    }
+}
+
+/// Push a sub-store tar into the guest and render env and files there.
+pub fn import(d: &dyn Driver, vm: &str, s: &SecretsSpec, tar: &[u8]) -> Result<()> {
+    let mut args: Vec<String> = vec![s.prefix.clone()];
+    args.extend(s.env_vars.iter().map(|(v, n)| format!("{v}={n}")));
+    args.push("--".into());
+    args.extend(s.files.iter().map(|(p, n)| format!("{p}={n}")));
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    guest_check(guest_sh(d, vm, &script_import(), &refs, Some(tar))?, "guest secrets import").map(|_| ())
+}
+
+/// Boot-time sync: guest key, host recipient, export, import. Idempotent.
+pub fn sync(d: &dyn Driver, vm: &str, s: &SecretsSpec) -> Result<SyncReport> {
+    let key = guest_key(d, vm)?;
+    let dir = ensure_substore(&s.prefix)?;
+    if !recipients_of(&dir).contains(&key) {
+        // re-encrypts the sub-store for the added key; needs the Mac's own age identity to be unlockable
+        gopass_ok(&["recipients", "add", "--store", &s.prefix, "--force", &key])?;
+    }
+    let tar = export(s)?;
+    import(d, vm, s, &tar)?;
+    Ok(SyncReport { recipient: key, names: s.names.clone() })
+}
