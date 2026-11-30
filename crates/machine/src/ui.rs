@@ -3,8 +3,8 @@
 //! (see `ocr`). Needed where the guest offers no accessibility tree and no scripting without privacy prompts
 //! (Apple's sign-in screens).
 //!
-//! Safety: a `type_secret` step must come straight after a `wait_text` or `click_text` step, so a secret is only
-//! typed once the screen it belongs to has been seen. The secret value is read from the host's gopass, goes to
+//! Safety: a `type_secret` step must come straight after a `click_text` step or an `exact` `wait_text` step, so a
+//! secret is only typed once the screen it belongs to has been seen (a loose substring match cannot gate it). The secret value is read from the host's gopass, goes to
 //! the VNC socket as key events, and appears in no argv, log line, error or screenshot name.
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -47,13 +47,95 @@ impl RunMode {
     }
 }
 
+/// Which of several matches of a text a step uses.
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Pick {
+    /// First in reading order (top to bottom, the OCR order).
+    #[default]
+    First,
+    Last,
+    /// The match lowest on the screen.
+    Lowest,
+    /// The match highest on the screen.
+    Highest,
+}
+
+impl Pick {
+    pub fn parse(s: &str) -> Option<Pick> {
+        match s {
+            "first" => Some(Pick::First),
+            "last" => Some(Pick::Last),
+            "lowest" => Some(Pick::Lowest),
+            "highest" => Some(Pick::Highest),
+            _ => None,
+        }
+    }
+}
+
+/// How a text step matches the screen.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct Match {
+    /// The whole OCR line equals the text (case-insensitive, trimmed), instead of containing it.
+    pub exact: bool,
+    /// The n-th match in reading order, 1-based. Excludes `pick`.
+    pub nth: Option<usize>,
+    pub pick: Pick,
+    /// Fail the step at once when this text is visible.
+    pub not_text: Option<String>,
+}
+
+impl Match {
+    /// The hit this step wants for `text`, if the screen has it.
+    pub fn find(&self, screen: &crate::ocr::Screen, text: &str) -> Option<crate::ocr::Hit> {
+        let mut hits = screen.find_all(text, self.exact);
+        if let Some(n) = self.nth {
+            return (n >= 1 && n <= hits.len()).then(|| hits.swap_remove(n - 1));
+        }
+        match self.pick {
+            Pick::First => hits.into_iter().next(),
+            Pick::Last => hits.pop(),
+            Pick::Lowest => hits.into_iter().reduce(|a, b| if b.y > a.y { b } else { a }),
+            Pick::Highest => hits.into_iter().reduce(|a, b| if b.y < a.y { b } else { a }),
+        }
+    }
+
+    /// The guard text, when it is on screen.
+    pub fn guard(&self, screen: &crate::ocr::Screen) -> Option<String> {
+        let g = self.not_text.as_deref()?;
+        (!screen.find_all(g, self.exact).is_empty()).then(|| g.to_string())
+    }
+
+    fn suffix(&self) -> String {
+        let mut o = Vec::new();
+        if self.exact {
+            o.push("exact".to_string());
+        }
+        if let Some(n) = self.nth {
+            o.push(format!("nth {n}"));
+        }
+        if self.pick != Pick::First {
+            o.push(format!("pick {:?}", self.pick).to_lowercase());
+        }
+        if let Some(g) = &self.not_text {
+            o.push(format!("not_text {g:?}"));
+        }
+        if o.is_empty() { String::new() } else { format!(" ({})", o.join(", ")) }
+    }
+}
+
+/// A variable name for `ask`/`type_var` (also a file name under `answers/`).
+pub fn valid_var(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
     /// A URL, a bundle id or an app path, opened in the guest with `open`.
     Open(String),
-    WaitText { text: String, timeout_ms: u64 },
-    ClickText { text: String, timeout_ms: u64 },
+    WaitText { text: String, m: Match, timeout_ms: u64 },
+    ClickText { text: String, m: Match, timeout_ms: u64 },
     /// A key or chord: `enter`, `cmd+a`.
     Key(String),
     /// A literal, non-secret text.
@@ -62,7 +144,11 @@ pub enum Step {
     TypeSecret(String),
     WaitMs(u64),
     Notify(String),
-    ExpectTextAny { texts: Vec<String>, timeout_ms: u64 },
+    ExpectTextAny { texts: Vec<String>, m: Match, timeout_ms: u64 },
+    /// Ask the human for a value (a 2FA code) and keep it in memory under `into` for a later `type_var`.
+    Ask { prompt: String, into: String, timeout_ms: u64 },
+    /// Type the value an earlier `ask` collected. Never logged.
+    TypeVar(String),
 }
 
 impl Step {
@@ -70,14 +156,16 @@ impl Step {
     pub fn label(&self) -> String {
         match self {
             Step::Open(t) => format!("open {t}"),
-            Step::WaitText { text, .. } => format!("wait_text {text:?}"),
-            Step::ClickText { text, .. } => format!("click_text {text:?}"),
+            Step::WaitText { text, m, .. } => format!("wait_text {text:?}{}", m.suffix()),
+            Step::ClickText { text, m, .. } => format!("click_text {text:?}{}", m.suffix()),
             Step::Key(k) => format!("key {k}"),
             Step::Type(t) => format!("type ({} characters)", t.chars().count()),
             Step::TypeSecret(n) => format!("type_secret {n}"),
             Step::WaitMs(ms) => format!("wait {ms}ms"),
             Step::Notify(_) => "notify".to_string(),
-            Step::ExpectTextAny { texts, .. } => format!("expect_text_any {texts:?}"),
+            Step::ExpectTextAny { texts, m, .. } => format!("expect_text_any {texts:?}{}", m.suffix()),
+            Step::Ask { into, .. } => format!("ask into {into}"),
+            Step::TypeVar(n) => format!("type_var {n}"),
         }
     }
 }
@@ -106,15 +194,31 @@ pub fn parse_duration_ms(s: &str) -> Option<u64> {
     n.parse::<u64>().ok().filter(|n| *n > 0).map(|n| n * mult)
 }
 
+pub const SECRET_RULE: &str = "type_secret must come right after a click_text step or a wait_text step with exact: true (so the secret is only typed once the expected screen is confirmed, never on a loose substring match)";
+
+/// May this step directly precede a `type_secret`?
+pub fn gates_secret(prev: &Step) -> bool {
+    match prev {
+        Step::ClickText { .. } => true,
+        Step::WaitText { m, .. } => m.exact,
+        _ => false,
+    }
+}
+
 /// Problems with a step list (empty when fine), each naming the step number.
 pub fn validate_steps(steps: &[Step]) -> Vec<String> {
     let mut e = Vec::new();
     for (i, s) in steps.iter().enumerate() {
         if matches!(s, Step::TypeSecret(_)) {
-            let ok = i > 0 && matches!(steps[i - 1], Step::WaitText { .. } | Step::ClickText { .. });
+            let ok = i > 0 && gates_secret(&steps[i - 1]);
             if !ok {
-                e.push(format!("step {}: type_secret must come right after a wait_text or click_text step (so the secret is only typed once the expected screen is confirmed)", i + 1));
+                e.push(format!("step {}: {SECRET_RULE}", i + 1));
             }
+        }
+        if let Step::TypeVar(n) = s
+            && !steps[..i].iter().any(|p| matches!(p, Step::Ask { into, .. } if into == n))
+        {
+            e.push(format!("step {}: type_var {n} has no earlier ask into {n}", i + 1));
         }
         if let Step::Key(k) = s
             && let Err(why) = vnc::parse_chord(k)
@@ -223,6 +327,98 @@ fn notify(env: &UiEnv, msg: &str, say: &mut dyn FnMut(&str)) {
     say(&format!("NOTIFY: {msg}"));
 }
 
+/// Where an answer for `var` is looked for (and written by `machine answer`): `<state dir>/machines/<vm>/answers/<var>`.
+pub fn answer_path(tart: &Tart, vm: &str, var: &str) -> PathBuf {
+    tart.vm_dir(vm).join("answers").join(var)
+}
+
+/// Write an answer the way `ask` expects it: dir 0700, file 0600, replaced atomically.
+pub fn write_answer(tart: &Tart, vm: &str, var: &str, value: &str) -> Result<PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if !valid_var(var) {
+        return Err(Error::msg(format!("{var:?} is not a variable name (letters, digits, - and _)")));
+    }
+    check_typeable(value)?;
+    let p = answer_path(tart, vm, var);
+    let dir = p.parent().expect("answers dir");
+    std::fs::create_dir_all(dir).map_err(|e| Error::msg(format!("cannot create {}: {e}", dir.display())))?;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    let tmp = dir.join(format!(".{var}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e| Error::msg(format!("cannot write the answer: {e}")))?;
+    f.write_all(value.as_bytes()).map_err(|e| Error::msg(format!("cannot write the answer: {e}")))?;
+    drop(f);
+    std::fs::rename(&tmp, &p).map_err(|e| Error::msg(format!("cannot write the answer: {e}")))?;
+    Ok(p)
+}
+
+fn check_typeable(v: &str) -> Result<()> {
+    if v.is_empty() || !v.chars().all(|c| (' '..='~').contains(&c)) {
+        return Err(Error::msg("the answer must be a non-empty string of printable ASCII"));
+    }
+    Ok(())
+}
+
+/// One line from the terminal with echo off.
+pub fn read_hidden(prompt: &str) -> Result<String> {
+    use std::io::{BufRead, Write};
+    use std::os::fd::AsRawFd;
+    let fd = std::io::stdin().as_raw_fd();
+    // SAFETY: plain termios calls on stdin's fd with a zeroed struct that tcgetattr fills.
+    let saved = unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut t) != 0 {
+            return Err(Error::msg("cannot read the terminal settings"));
+        }
+        t
+    };
+    let mut quiet = saved;
+    quiet.c_lflag &= !libc::ECHO;
+    eprint!("{prompt}: ");
+    let _ = std::io::stderr().flush();
+    unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) };
+    let mut line = String::new();
+    let r = std::io::stdin().lock().read_line(&mut line);
+    unsafe { libc::tcsetattr(fd, libc::TCSANOW, &saved) };
+    eprintln!();
+    r.map_err(|e| Error::msg(format!("cannot read the answer: {e}")))?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+/// Get a value from the human. On a terminal: a hidden prompt. Otherwise: a `moshi-hook` message (when moshi is
+/// declared) and a poll of `answers/<var>` up to the timeout. The answer file is deleted as soon as it is read and
+/// the value is never logged.
+fn ask(env: &UiEnv, prompt: &str, var: &str, timeout_ms: u64, say: &mut dyn FnMut(&str)) -> Result<String> {
+    use std::io::IsTerminal;
+    let path = answer_path(env.tart, env.vm, var);
+    // an old answer must not satisfy this ask
+    let _ = std::fs::remove_file(&path);
+    if std::io::stdin().is_terminal() {
+        let v = read_hidden(prompt)?;
+        check_typeable(&v)?;
+        return Ok(v);
+    }
+    let cmd = format!("herdr-declare machine answer {} {var} <value>", env.vm);
+    notify(env, &format!("{prompt}. Reply with: {cmd}"), say);
+    say(&format!("waiting for an answer: {prompt}"));
+    say(&format!("run: {cmd}"));
+    let t0 = Instant::now();
+    loop {
+        if let Ok(v) = std::fs::read_to_string(&path) {
+            let _ = std::fs::remove_file(&path);
+            let v = v.trim_end_matches(['\r', '\n']).to_string();
+            check_typeable(&v)?;
+            say("answer received");
+            return Ok(v);
+        }
+        if t0.elapsed() >= Duration::from_millis(timeout_ms) {
+            return Err(Error::Timeout(format!("no answer for {var} within {}s", timeout_ms / 1000)));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 /// Run one sequence from its first step. The first failing step stops it with an error that names the step; a
 /// failed screen wait also saves a screenshot (0600) under the machine's state dir.
 pub fn run(env: &UiEnv, seq: &Sequence, say: &mut dyn FnMut(&str)) -> Result<()> {
@@ -231,6 +427,8 @@ pub fn run(env: &UiEnv, seq: &Sequence, say: &mut dyn FnMut(&str)) -> Result<()>
         return Err(Error::msg(format!("ui {}: {}", seq.name, problems.join("; "))));
     }
     let mut s = Session { env, vnc: None };
+    // values from `ask`, in memory only, until a `type_var` uses them
+    let mut vars: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let total = seq.steps.len();
     for (i, step) in seq.steps.iter().enumerate() {
         let n = i + 1;
@@ -243,12 +441,15 @@ pub fn run(env: &UiEnv, seq: &Sequence, say: &mut dyn FnMut(&str)) -> Result<()>
                     return Err(fail(format!("open exited {}: {}", o.code, o.err_str().trim())));
                 }
             }
-            Step::WaitText { text, timeout_ms } | Step::ClickText { text, timeout_ms } => {
+            Step::WaitText { text, m, timeout_ms } | Step::ClickText { text, m, timeout_ms } => {
                 let click = matches!(step, Step::ClickText { .. });
                 let t0 = Instant::now();
                 loop {
                     let screen = s.look().map_err(|e| fail(e.to_string()))?;
-                    if let Some(hit) = screen.find(text) {
+                    if let Some(g) = m.guard(&screen) {
+                        return Err(fail(failed_wait(env, seq, n, &mut s, &format!("not_text {g:?} is on screen"))));
+                    }
+                    if let Some(hit) = m.find(&screen, text) {
                         if click {
                             let (x, y) = (hit.x.round().clamp(0.0, 65535.0) as u16, hit.y.round().clamp(0.0, 65535.0) as u16);
                             s.with(|v| v.click(x, y)).map_err(|e| fail(e.to_string()))?;
@@ -263,11 +464,14 @@ pub fn run(env: &UiEnv, seq: &Sequence, say: &mut dyn FnMut(&str)) -> Result<()>
                     std::thread::sleep(POLL);
                 }
             }
-            Step::ExpectTextAny { texts, timeout_ms } => {
+            Step::ExpectTextAny { texts, m, timeout_ms } => {
                 let t0 = Instant::now();
                 loop {
                     let screen = s.look().map_err(|e| fail(e.to_string()))?;
-                    if let Some(t) = texts.iter().find(|t| screen.find(t).is_some()) {
+                    if let Some(g) = m.guard(&screen) {
+                        return Err(fail(failed_wait(env, seq, n, &mut s, &format!("not_text {g:?} is on screen"))));
+                    }
+                    if let Some(t) = texts.iter().find(|t| m.find(&screen, t).is_some()) {
                         say(&format!("saw {t:?}"));
                         break;
                     }
@@ -276,6 +480,14 @@ pub fn run(env: &UiEnv, seq: &Sequence, say: &mut dyn FnMut(&str)) -> Result<()>
                     }
                     std::thread::sleep(POLL);
                 }
+            }
+            Step::Ask { prompt, into, timeout_ms } => {
+                let v = ask(env, prompt, into, *timeout_ms, say).map_err(|e| fail(e.to_string()))?;
+                vars.insert(into.clone(), v);
+            }
+            Step::TypeVar(name) => {
+                let value = vars.remove(name).ok_or_else(|| fail(format!("no value for {name} (an earlier ask into {name} is needed)")))?;
+                s.with(|v| v.type_text(&value)).map_err(|e| fail(e.to_string()))?;
             }
             Step::Key(k) => {
                 let chord = vnc::parse_chord(k).map_err(&fail)?;

@@ -237,7 +237,7 @@ struct UiSeqDecl {
     run: Option<String>,
     /// Guest shell command: exit 0 means already done, skip the sequence.
     check: Option<String>,
-    /// Each step is a map with one action and, for the text waits, an optional `timeout`. A `type_secret` must follow a `wait_text` or `click_text`.
+    /// Each step is a map with one action and, for the text steps, optional `timeout`, `exact`, `nth`, `pick` and `not_text`. A `type_secret` must follow a `click_text` or a `wait_text` with `exact: true`.
     steps: Vec<UiStepDecl>,
 }
 
@@ -264,8 +264,22 @@ struct UiStepDecl {
     notify: Option<String>,
     /// Succeed as soon as any of these texts is on screen.
     expect_text_any: Option<Vec<String>>,
-    /// For the text waits, default 60s.
+    /// Ask the human for a value (a 2FA code), with `into: <name>`; typed later with `type_var`.
+    ask: Option<String>,
+    /// With `ask`: the variable the answer is kept in (letters, digits, - and _).
+    into: Option<String>,
+    /// Type the value an earlier `ask` collected. Never logged.
+    type_var: Option<String>,
+    /// For the text steps and `ask`, default 60s.
     timeout: Option<String>,
+    /// Text steps: the whole OCR line must equal the text (case-insensitive, trimmed), not just contain it.
+    exact: Option<bool>,
+    /// Text steps: use the n-th match in reading order (1 is the first). Not with `pick`.
+    nth: Option<u32>,
+    /// Text steps: which match when there are several: `first` (default), `last`, `lowest`, `highest` on screen.
+    pick: Option<String>,
+    /// Text steps: fail at once when this text is on screen.
+    not_text: Option<String>,
 }
 
 #[derive(JsonSchema, Deserialize)]

@@ -103,7 +103,7 @@ impl GuestSpec {
             v.push((Stage::Tcc, json!(self.tcc), format!("tcc grants ({n} across {} clients, needs SIP off)", self.tcc.len())));
         }
         if let Some(b) = &self.browser {
-            v.push((Stage::Browser, json!({"app": b.app, "profile": b.profile, "cdp_port": b.cdp_port}), format!("browser {} (LaunchAgent, profile {}, debugging port {}, Playwright MCP)", b.app, b.profile, b.cdp_port)));
+            v.push((Stage::Browser, json!({"app": b.app, "profile": b.profile, "cdp_port": b.cdp_port, "rev": 2}), format!("browser {} (LaunchAgent, profile {}, debugging port {}, Playwright MCP)", b.app, b.profile, b.cdp_port)));
             if !b.logins.is_empty() {
                 v.push((Stage::BrowserLogin, json!(b.logins), format!("browser sign-in ({})", b.logins.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(", "))));
             }
@@ -254,6 +254,31 @@ bin="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 [ -x "$bin" ] || { echo "Google Chrome is not installed in the guest (add google-chrome to provision casks)" >&2; exit 4; }
 command -v claude >/dev/null || { echo "claude is not installed in the guest (provision npm @anthropic-ai/claude-code)" >&2; exit 4; }
 mkdir -p "$profile" "$HOME/Library/LaunchAgents"
+# No profile picker at startup: --profile-directory (below) opens Default straight away, and Local State says the
+# picker is off and Default is the last used profile. Only keys that differ are written, so a rerun changes nothing.
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$profile/Local State" <<'PYEOF'
+import json, os, sys
+p = sys.argv[1]
+try:
+    d = json.load(open(p))
+except Exception:
+    d = {}
+pr = d.setdefault("profile", {})
+want = {"show_picker_on_startup": False, "picker_availability_on_startup": 1, "last_used": "Default", "last_active_profiles": ["Default"]}
+changed = [k for k, v in want.items() if pr.get(k) != v]
+if changed:
+    pr.update(want)
+    tmp = p + ".hd-tmp"
+    json.dump(d, open(tmp, "w"))
+    os.replace(tmp, p)
+    print("Chrome: profile picker off in Local State")
+else:
+    print("Chrome: profile picker already off")
+PYEOF
+else
+  echo "Chrome: python3 missing in the guest, relying on --profile-directory alone"
+fi
 label=io.github.herdr-declare.chrome
 plist="$HOME/Library/LaunchAgents/$label.plist"
 cat > "$plist.new" <<PLISTEOF
@@ -267,6 +292,7 @@ cat > "$plist.new" <<PLISTEOF
     <string>$bin</string>
     <string>--user-data-dir=$profile</string>
     <string>--remote-debugging-port=$port</string>
+    <string>--profile-directory=Default</string>
     <string>--no-first-run</string>
     <string>--no-default-browser-check</string>
   </array>

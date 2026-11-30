@@ -116,7 +116,7 @@ With `moshi.host_access: true`, when `moshi-hook host setup` returns a one-time 
 
 Some screens inside a guest, such as Apple's sign-in panes, expose no accessibility tree, and scripting keystrokes from inside the guest runs into privacy prompts. `ui:` drives them from the Mac instead, the way Packer's tart builder types a `boot_command`: over VNC, as raw key and pointer events, reading the screen back with OCR.
 
-- `display: vnc-hypervisor` starts the VM with `tart run --no-graphics --vnc-experimental`. That VNC server is Virtualization.framework's own: it needs no permission inside the guest and works before login. Tart prints `vnc://:<password>@127.0.0.1:<port>` (new password and port on every boot); herdr-declare keeps it in `.herdr-declared/machines/<name>/vnc.json` (mode 0600, directory 0700) and blanks the password in `run.log`. The password is never printed. Restart the machine (`down`, then `up`) after changing `display`.
+- `display: vnc-hypervisor` starts the VM with `tart run --no-graphics --vnc-experimental`. That VNC server is Virtualization.framework's own: it needs no permission inside the guest and works before login. Tart prints `vnc://:<password>@127.0.0.1:<port>` (new password and port on every boot); herdr-declare keeps it in `.herdr-declared/machines/<name>/vnc.json` (mode 0600, directory 0700) and blanks the password in `run.log`. The password is never printed. `machine up` restarts a running VM whose `display`, `network` or `dirs` differ from what its `tart run` process was started with.
 - `machine screenshot <name>` uses that display when there is one (it works at the login window), else `screencapture` in the guest.
 - The Mac needs Xcode's command line tools: the OCR helper (macOS Vision, `VNRecognizeTextRequest`) is compiled once with `swiftc` into `~/Library/Caches/herdr-declare/`.
 
@@ -129,10 +129,20 @@ Some screens inside a guest, such as Apple's sign-in panes, expose no accessibil
 | `click_text: "<text>"` | Waits for the text like `wait_text`, then clicks the center of the matched words. |
 | `key: enter` | A key or chord: `enter`, `tab`, `esc`, `space`, `backspace`, `delete`, arrows, `home`, `end`, `pageup`, `pagedown`, `f1` to `f12`, a character, with `cmd+`, `ctrl+`, `alt+` (Option), `shift+`, for example `cmd+a`. |
 | `type: "<text>"` | Literal, non-secret printable ASCII. |
-| `type_secret: <name>` | A name from `secrets.names`, read from the Mac's gopass at `<prefix>/<name>` and typed. Never logged, never in argv, never echoed in an error. Must come right after a `wait_text` or `click_text` step; `validate` rejects it otherwise, so a secret is only typed once the expected screen has been seen. |
+| `type_secret: <name>` | A name from `secrets.names`, read from the Mac's gopass at `<prefix>/<name>` and typed. Never logged, never in argv, never echoed in an error. Must come right after a `click_text` step or a `wait_text` with `exact: true`; `validate` rejects it otherwise, so a loose substring match cannot gate a secret. |
 | `wait: 2s` | Sleeps (`500ms`, `2s`, `1m`). |
 | `notify: "<message>"` | Sent with `moshi-hook notify` in the guest when `moshi` is declared, else printed. |
 | `expect_text_any: [a, b]` | Succeeds as soon as any text is on screen; fails after `timeout` (default 60s). |
+| `ask: "<prompt>"` with `into: <var>` | Asks the human for a value, such as a 2FA code, and keeps it in memory only. See below. |
+| `type_var: <var>` | Types the value an earlier `ask ... into: <var>` collected. Never logged. |
+
+The three text steps (`wait_text`, `click_text`, `expect_text_any`) take matching options next to the action:
+
+- `exact: true`: the whole OCR line must equal the text (case-insensitive, trimmed). `wait_text: "Password"` with `exact: true` does not match a "Forgot Password" button.
+- `nth: 2` (1-based, reading order) or `pick: first|last|lowest|highest` (lowest and highest by position on screen) choose among several matches. Not together.
+- `not_text: "<text>"`: the step fails at once, with a screenshot, if that text is on screen.
+
+`ask` reads the answer from a terminal when stdin is one (hidden input). Otherwise it sends the prompt with `moshi-hook notify` in the guest when `moshi` is declared, prints the command to run, and polls `.herdr-declared/machines/<name>/answers/<var>` (mode 0600) until `timeout`. The command is `herdr-declare machine answer <machine> <var> <value>`, which writes that file. The answer file is deleted as soon as it is read, and the value is never logged or kept on disk.
 
 When a wait fails, the sequence stops with a message naming the step and a screenshot is saved (mode 0600) under `.herdr-declared/machines/<name>/shots/`. Sequences are run with `herdr-declare machine ui <machine> <sequence>` (`--force` ignores `check`); `machine up` runs the `once` ones not yet recorded in `state.json` and the `always` ones, after the guest stages; `plan` lists the pending ones. `ui` needs `display: vnc-hypervisor`.
 
