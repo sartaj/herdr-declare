@@ -163,16 +163,29 @@ machines:
         steps:
         - open: x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings
         - wait_text: "Email or Phone Number"
-        - click_text: "Email or Phone Number"
+        - click_text: "required"           # the empty input's placeholder; the label does not focus it
         - type_secret: icloud-id
         - key: enter
         - wait_text: "Password"
+          exact: true                      # whole line, so "Forgot Password" does not match
+        - click_text: "required"
         - type_secret: icloud-password
         - key: enter
-        - notify: "Approve the Apple sign-in on your phone"
-        - expect_text_any: ["Apple Account", "iCloud"]
-          timeout: 180s
+        - wait_text: "Two-Factor Authentication"
+          timeout: 900s                    # Apple can take minutes to reach this screen
+        - ask: "Apple sign-in code"
+          into: code
+        - type_var: code
+        - wait_text: "Enter Mac Password"
+        - click_text: "Password"
+          exact: true
+        - type_secret: admin-password
+        - key: enter
+        - expect_text_any: ["Apple Account"]
+          timeout: 120s
 ```
+
+This sequence signed a real Apple Account into a macOS 26 guest (Tart, `macos-tahoe-xcode`) on 2026-11-30, step by step. Pane wording changes between macOS releases, so check the texts against a screenshot first. iMessage sign-in in the same VM failed with "An unknown error occurred".
 
 This sequence is documentation: it has not been run against a real Apple Account, and the pane's wording changes between macOS releases.
 

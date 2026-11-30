@@ -81,10 +81,12 @@ machines:
         steps:
         - open: x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings
         - wait_text: "Email or Phone Number"
-        - click_text: "Email or Phone Number"
+        - click_text: "required"        # the empty input's placeholder; the label does not focus it
         - type_secret: apple-id
         - key: enter
         - wait_text: "Password"
+          exact: true                    # whole line, so "Forgot Password" does not match
+        - click_text: "required"
         - type_secret: apple-password
         - key: enter
         - expect_text_any: ["Apple Account", "iCloud"]
