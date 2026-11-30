@@ -1,4 +1,4 @@
-//! Keep-alive supervisor: port of `ceo/orchestration/supervisor.py`. Same log line format, same marker files,
+//! Keep-alive supervisor: port of the original supervisor script. Same log line format, same marker files,
 //! same prompts. Dry mode writes `supervise-dry.log` and never touches markers.
 use crate::util::*;
 use hd_herdr::Client;
@@ -608,9 +608,9 @@ impl<'a> Supervisor<'a> {
         };
         let mut act;
         if decided {
-            act = "proposing, co-CEO decision recorded".to_string();
+            act = "proposing, coordinator decision recorded".to_string();
         } else {
-            act = "proposing, waiting on co-CEO".to_string();
+            act = "proposing, waiting on coordinator".to_string();
             if pc != "1" && self.coceo.is_some() {
                 let after = |s: &str| trunc(s.split_once(':').map_or(s, |x| x.1));
                 let msg = gs(rule, "route_text")
@@ -620,15 +620,15 @@ impl<'a> Supervisor<'a> {
                     .replace("{proposed}", &after(&proposed));
                 let coceo = self.coceo.clone().unwrap_or_default();
                 if self.dry {
-                    act = "would prompt co-CEO with proposal".into();
+                    act = "would prompt coordinator with proposal".into();
                 } else if self.prompt(&coceo, &msg) {
                     pc = "1".into();
-                    act = "proposal sent to co-CEO".into();
+                    act = "proposal sent to coordinator".into();
                 } else {
-                    act = "proposal prompt to co-CEO FAILED".into();
+                    act = "proposal prompt to coordinator FAILED".into();
                 }
             } else if pc != "1" {
-                act = "proposing, no co-CEO agent to tell".into();
+                act = "proposing, no coordinator agent to tell".into();
             }
             let wait = gi(rule, "nudge_after").unwrap_or(1800);
             if pn != "1" && self.now - pt >= wait {
@@ -972,7 +972,7 @@ impl<'a> Supervisor<'a> {
         if self.coceo.is_none() {
             let names: Vec<&str> = self.g["coceo_names"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
             let msg = format!(
-                "LOUD: no co-CEO agent registered in herdr (looked for {}). Proposals cannot be routed; not starting it.",
+                "LOUD: no coordinator agent registered in herdr (looked for {}). Proposals cannot be routed; not starting it.",
                 names.join(", ")
             );
             self.log("co-ceo", &msg, "globals.coceo");

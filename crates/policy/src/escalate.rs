@@ -48,7 +48,7 @@ fn ledger_args(env: &Env, title: &str, src: &str) -> Option<Vec<String>> {
     )
 }
 
-/// `ledger.py add`, waiting for the id.
+/// `<ledger_script> add`, waiting for the id.
 pub fn ledger_add(env: &Env, title: &str, src: &str) -> Result<String, String> {
     let Some(argv) = ledger_args(env, title, src) else { return Err("no globals.ledger_script".into()) };
     let (rc, out, err) = run_cmd(&argv, Duration::from_secs(30), None, None);

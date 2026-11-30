@@ -1,4 +1,4 @@
-//! `plan` and `apply`: port of `ceo/orchestration/declare.py`. Every line text is the f-string of the Python.
+//! `plan` and `apply`: port of the original declare script. Every line text is the f-string of the Python.
 use crate::state::{load_state, new_state, save_state, State, StateError};
 use crate::supervisor::{OutMode, Supervisor};
 use crate::util::*;
@@ -694,7 +694,7 @@ impl<'a> Declare<'a> {
     }
 
     // ---------- inherited / orphan worktrees ----------
-    /// One relay per inherited entry, ever: relayed flips to true only after ledger.py accepted it.
+    /// One relay per inherited entry, ever: relayed flips to true only after the ledger script accepted it.
     fn relay_pending(&mut self, st: &mut State) {
         if !self.apply {
             return;
@@ -1140,7 +1140,7 @@ impl<'a> Declare<'a> {
                 merged_notes.push((old.clone(), a.name.clone()));
                 let rec = st.agent(old).cloned().unwrap_or_default();
 if self.sup.coceo.is_none() {
-                    self.sup.coceo = self.sup.find_coceo(); // the found co-CEO counts as hand-driven too
+                    self.sup.coceo = self.sup.find_coceo(); // the found coordinator counts as hand-driven too
                 }
                                 let coceo_names = self.sup.g()["coceo_names"].as_array().is_some_and(|c| c.iter().any(|x| x.as_str() == Some(old)));
                 if rec.get("supervised") == Some(&Value::Bool(false))

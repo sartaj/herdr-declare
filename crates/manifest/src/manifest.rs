@@ -692,7 +692,7 @@ pub fn manifest_errors(doc: &Node, root: &Path) -> Vec<String> {
     e
 }
 
-/// `keepalive coceo_names must include <new> (renamed from <old>)`: a renamed co-CEO must stay findable.
+/// `keepalive coceo_names must include <new> (renamed from <old>)`: a renamed coordinator must stay findable.
 fn rename_errors(doc: &Node, agents: &Map_) -> Vec<String> {
     let mut e = Vec::new();
     let names: Vec<String> = doc
