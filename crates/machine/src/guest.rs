@@ -8,6 +8,8 @@
 //! never argv, never a log, never state.json.
 use std::io::Read;
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 
 use crate::secrets::{guest_check, guest_sh, put_secret};
@@ -33,8 +35,18 @@ pub struct GuestSpec {
     pub herdr_at_boot: bool,
     /// (client, services, AppleEvents target)
     pub tcc: Vec<(String, Vec<String>, Option<String>)>,
+    pub browser: Option<BrowserSpec>,
     /// Names of the declared shared dirs.
     pub dirs: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BrowserSpec {
+    pub app: String,
+    pub profile: String,
+    pub cdp_port: u16,
+    /// (site, user secret name, password secret name)
+    pub logins: Vec<(String, String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +57,8 @@ pub enum Stage {
     ClaudePreseed,
     HerdrAtBoot,
     Tcc,
+    Browser,
+    BrowserLogin,
     AdminPassword,
 }
 
@@ -57,6 +71,8 @@ impl Stage {
             Stage::ClaudePreseed => "claude_preseed",
             Stage::HerdrAtBoot => "herdr_at_boot",
             Stage::Tcc => "tcc",
+            Stage::Browser => "browser",
+            Stage::BrowserLogin => "browser_login",
             Stage::AdminPassword => "admin_password",
         }
     }
@@ -85,6 +101,12 @@ impl GuestSpec {
         if !self.tcc.is_empty() {
             let n: usize = self.tcc.iter().map(|t| t.1.len()).sum();
             v.push((Stage::Tcc, json!(self.tcc), format!("tcc grants ({n} across {} clients, needs SIP off)", self.tcc.len())));
+        }
+        if let Some(b) = &self.browser {
+            v.push((Stage::Browser, json!({"app": b.app, "profile": b.profile, "cdp_port": b.cdp_port}), format!("browser {} (LaunchAgent, profile {}, debugging port {}, Playwright MCP)", b.app, b.profile, b.cdp_port)));
+            if !b.logins.is_empty() {
+                v.push((Stage::BrowserLogin, json!(b.logins), format!("browser sign-in ({})", b.logins.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(", "))));
+            }
         }
         if self.admin_password_rotate {
             v.push((Stage::AdminPassword, json!("rotate"), "admin password rotate (gopass, auto-login kept)".into()));
@@ -117,6 +139,8 @@ pub fn run_stage(d: &dyn Driver, vm: &str, spec: &GuestSpec, stage: Stage) -> Re
         Stage::ClaudePreseed => claude_preseed(d, vm, spec),
         Stage::HerdrAtBoot => run_script(d, vm, HERDR_AT_BOOT, &[], None, "herdr at boot"),
         Stage::Tcc => tcc(d, vm, spec),
+        Stage::Browser => browser(d, vm, spec),
+        Stage::BrowserLogin => browser_login(d, vm, spec),
         Stage::AdminPassword => admin_password(d, vm, spec),
     }
 }
@@ -217,6 +241,102 @@ else
   echo "LaunchAgent: no login session yet, it loads at the next login"
 fi
 "#;
+
+/// Guest: Chrome as a LaunchAgent (profile and debugging port from args), and Playwright MCP registered against
+/// it. KeepAlive only on a crash (a user quit exits 0 and stays quit; a second launch against a profile that is
+/// already open hands over and exits 0 too, so a hand-started Chrome is never fought). Args: profile, port.
+const BROWSER_SCRIPT: &str = r#"set -e
+umask 022
+export PATH=/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH
+profile="$1"; port="$2"
+case "$profile" in "~/"*) profile="$HOME/${profile#\~/}";; esac
+bin="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+[ -x "$bin" ] || { echo "Google Chrome is not installed in the guest (add google-chrome to provision casks)" >&2; exit 4; }
+command -v claude >/dev/null || { echo "claude is not installed in the guest (provision npm @anthropic-ai/claude-code)" >&2; exit 4; }
+mkdir -p "$profile" "$HOME/Library/LaunchAgents"
+label=io.github.herdr-declare.chrome
+plist="$HOME/Library/LaunchAgents/$label.plist"
+cat > "$plist.new" <<PLISTEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$bin</string>
+    <string>--user-data-dir=$profile</string>
+    <string>--remote-debugging-port=$port</string>
+    <string>--no-first-run</string>
+    <string>--no-default-browser-check</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+</dict>
+</plist>
+PLISTEOF
+plutil -lint "$plist.new" >/dev/null
+if cmp -s "$plist.new" "$plist"; then rm -f "$plist.new"; echo "Chrome LaunchAgent: already in place"; else mv "$plist.new" "$plist"; echo "Chrome LaunchAgent: written"; fi
+uid="$(id -u)"
+if curl -fs -m 3 "http://127.0.0.1:$port/json/version" >/dev/null 2>&1; then
+  echo "Chrome: already answering on port $port (left running; the LaunchAgent takes over at the next login)"
+elif launchctl print "gui/$uid" >/dev/null 2>&1; then
+  launchctl print "gui/$uid/$label" >/dev/null 2>&1 || launchctl bootstrap "gui/$uid" "$plist"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fs -m 3 "http://127.0.0.1:$port/json/version" >/dev/null 2>&1 && break; sleep 2; done
+  curl -fs -m 3 "http://127.0.0.1:$port/json/version" >/dev/null 2>&1 || { echo "Chrome did not answer on port $port" >&2; exit 9; }
+  echo "Chrome: started, answering on port $port"
+else
+  echo "Chrome: no login session yet, it starts at the next login"
+fi
+claude mcp remove -s user playwright >/dev/null 2>&1 || true
+claude mcp add -s user playwright -- npx -y @playwright/mcp@latest --cdp-endpoint "http://127.0.0.1:$port" >/dev/null
+echo "Playwright MCP registered against http://127.0.0.1:$port"
+"#;
+
+fn browser(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
+    let b = spec.browser.as_ref().ok_or_else(|| Error::msg("no browser declared"))?;
+    run_script(d, vm, BROWSER_SCRIPT, &[&b.profile, &b.cdp_port.to_string()], None, "browser")
+}
+
+const LOGIN_JS: &str = include_str!("login_google.mjs");
+
+/// Guest: the login script (on stdin) and playwright-core next to it (first time only).
+const LOGIN_SETUP: &str = r#"set -e
+export PATH=/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH
+d="$HOME/.herdr-vm/pw"
+mkdir -p "$d"
+cat > "$d/login-google.mjs"
+cd "$d"
+[ -f package.json ] || echo '{"name":"pw","private":true,"type":"module"}' > package.json
+[ -d node_modules/playwright-core ] || npm install --no-audit --no-fund --silent playwright-core >/dev/null
+echo "login script in place"
+"#;
+
+fn browser_login(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
+    let b = spec.browser.as_ref().ok_or_else(|| Error::msg("no browser declared"))?;
+    let prefix = spec.prefix.as_deref().ok_or_else(|| Error::msg("browser logins need a secrets block"))?;
+    let mut lines = run_script(d, vm, LOGIN_SETUP, &[], Some(LOGIN_JS.as_bytes()), "login script")?;
+    for (site, user, pass) in &b.logins {
+        // the script prints urls and one hint, never a value
+        let argv: Vec<String> = ["/bin/bash", "-lc", "export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; cd \"$HOME/.herdr-vm/pw\" && node login-google.mjs \"$@\"", "hd-guest", prefix, user, pass, &b.cdp_port.to_string()].map(String::from).to_vec();
+        let o = d.exec(vm, &argv, None, Duration::from_secs(300))?;
+        for l in o.out_str().lines() {
+            lines.push(format!("{site}: {l}"));
+        }
+        match o.code {
+            0 => lines.push(format!("{site}: signed in")),
+            3 => {
+                lines.insert(0, format!("{SKIPPED} {site} sign-in is waiting for an approval on your phone (rerun to retry)"));
+                return Ok(lines);
+            }
+            _ => {
+                let e = o.err_str();
+                return Err(Error::msg(format!("{site} sign-in failed: {}", e.trim().lines().last().unwrap_or("see the url lines above"))));
+            }
+        }
+    }
+    Ok(lines)
+}
 
 /// A stage that did nothing on purpose returns lines starting with this; it is not recorded, so it is retried.
 pub const SKIPPED: &str = "skipped:";
@@ -369,33 +489,50 @@ pub fn random_password() -> Result<String> {
     Ok(out)
 }
 
-/// Guest: stdin is the new password, then the kcpassword bytes as hex. The password is read from stdin into a
-/// shell variable and handed to sysadminctl on its stdin (`-newPassword -`), never argv.
+/// Guest: stdin is the current password, the new one, then the kcpassword bytes as hex; arg 1 is the account.
+///
+/// `sysadminctl -newPassword -` (and `-adminPassword -`) prompt on the terminal, and without admin credentials it
+/// fails ("secure token unlock") while still exiting 0. So it runs under `script`, which gives it a pty, and the
+/// answers are fed through a pipe on its stdin (new password first, then the admin's current one): never argv,
+/// never in the output (discarded). The result is then checked by authenticating with the new password the same
+/// way, so a silent failure cannot pass.
 const ADMIN_PASSWORD: &str = r#"set -e
 umask 077
-IFS= read -r pw; IFS= read -r kc
-[ -n "$pw" ] && [ -n "$kc" ] || { echo "no password on stdin" >&2; exit 4; }
-printf '%s\n' "$pw" | sudo -n sysadminctl -resetPasswordFor "$1" -newPassword - >/dev/null 2>"${TMPDIR:-/tmp}/hd-sysadminctl.err" || { tail -n 3 "${TMPDIR:-/tmp}/hd-sysadminctl.err" | sed "s/$pw/***/g" >&2; rm -f "${TMPDIR:-/tmp}/hd-sysadminctl.err"; exit 8; }
-rm -f "${TMPDIR:-/tmp}/hd-sysadminctl.err"
+IFS= read -r old; IFS= read -r pw; IFS= read -r kc
+[ -n "$old" ] && [ -n "$pw" ] && [ -n "$kc" ] || { echo "no password on stdin" >&2; exit 4; }
+u="$1"
+cd /tmp
+{ sleep 1; printf '%s\n' "$pw"; sleep 1; printf '%s\n' "$old"; sleep 4; } | sudo -n script -q /dev/null sysadminctl -adminUser "$u" -adminPassword - -resetPasswordFor "$u" -newPassword - >/dev/null 2>&1 || true
+unset old
+if ! { sleep 1; printf '%s\n' "$pw"; sleep 2; } | script -q /dev/null dscl . -authonly "$u" >/dev/null 2>&1; then
+  echo "the guest did not take the new password for $u (the current password given did not unlock it)" >&2
+  exit 8
+fi
 unset pw
 printf '%s' "$kc" | xxd -r -p | sudo -n tee /etc/kcpassword >/dev/null
 sudo -n chown root:wheel /etc/kcpassword
 sudo -n chmod 600 /etc/kcpassword
-sudo -n defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser "$1"
-echo "password rotated; /etc/kcpassword rewritten, auto-login stays on for $1"
+sudo -n defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser "$u"
+echo "password rotated and verified; /etc/kcpassword rewritten, auto-login stays on for $u"
 "#;
 
 fn admin_password(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
     let prefix = spec.prefix.as_deref().ok_or_else(|| Error::msg("admin_password: rotate needs a secrets block"))?;
     let pw = random_password()?;
-    // Kept on the Mac first and read back: whatever happens next, the stored password is the newest one made.
+    let (cur_path, next_path) = (format!("{prefix}/admin-password"), format!("{prefix}/admin-password.next"));
     crate::secrets::ensure_substore(prefix)?;
-    put_secret(&format!("{prefix}/admin-password"), &pw)?;
-    let mut input = format!("{pw}\n{}\n", hex(&kcpassword(&pw))).into_bytes();
-    let o = guest_sh(d, vm, ADMIN_PASSWORD, &[ADMIN], Some(&input))?;
+    // the password the guest has now: the one kept in gopass, else the image's own
+    let old = crate::secrets::get_secret(&cur_path)?.unwrap_or_else(|| "admin".into());
+    // the new one is kept on the Mac first (beside the current one) and read back; it replaces the current one
+    // only once the guest has taken it
+    put_secret(&next_path, &pw)?;
+    let mut input = format!("{old}\n{pw}\n{}\n", hex(&kcpassword(&pw))).into_bytes();
+    let o = guest_sh(d, vm, ADMIN_PASSWORD, &[ADMIN], Some(&input));
     input.fill(0);
-    let o = guest_check(o, "guest admin password")?;
+    let o = guest_check(o?, "guest admin password")?;
+    put_secret(&cur_path, &pw)?;
+    crate::secrets::remove_secret(&next_path)?;
     let mut lines: Vec<String> = o.out_str().lines().map(String::from).collect();
-    lines.push(format!("the password is in gopass at {prefix}/admin-password"));
+    lines.push(format!("the password is in gopass at {cur_path}"));
     Ok(lines)
 }

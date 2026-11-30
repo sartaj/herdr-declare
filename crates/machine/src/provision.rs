@@ -90,6 +90,17 @@ const BREW_SCRIPT: &str = r#"case "$1" in
 esac
 "#;
 
+/// Install the cask when missing, then clear the quarantine flag on its apps (always, so an already-installed
+/// cask is fixed too): without that Gatekeeper's "downloaded from the Internet" dialog blocks the app headlessly.
+const CASK_SCRIPT: &str = r#"brew list --cask "$1" >/dev/null 2>&1 || brew install --cask "$1"
+brew list --cask "$1" 2>/dev/null | grep '\.app\(/\|$\)' | sed 's#\.app/.*#.app#' | sort -u | while IFS= read -r app; do
+  for t in "$app" "/Applications/$(basename "$app")"; do
+    [ -e "$t" ] && sudo -n xattr -dr com.apple.quarantine "$t" 2>/dev/null || true
+  done
+done
+exit 0
+"#;
+
 const HERDR_SCRIPT: &str = r#"set -e
 brew list herdr >/dev/null 2>&1 || brew install herdr
 command -v cargo >/dev/null || brew install rust
@@ -107,7 +118,7 @@ pub fn run_step(d: &dyn Driver, vm: &str, step: &Step, s: &ProvisionSpec) -> Res
     let argv = if let Some(p) = step.id.strip_prefix("brew:") {
         zsh(BREW_SCRIPT, &[p])
     } else if let Some(p) = step.id.strip_prefix("cask:") {
-        zsh(r#"brew list --cask "$1" >/dev/null 2>&1 || brew install --cask "$1""#, &[p])
+        zsh(CASK_SCRIPT, &[p])
     } else if let Some(p) = step.id.strip_prefix("npm:") {
         zsh("npm install -g \"$1\"", &[p])
     } else if step.id == "herdr" {

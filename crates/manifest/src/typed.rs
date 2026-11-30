@@ -107,6 +107,17 @@ pub struct VmTcc {
     pub target: Option<String>,
 }
 
+/// `guest.browser`: Chrome with a persistent profile and a CDP port, started at login.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct VmBrowser {
+    pub app: String,
+    /// Guest path of the user-data dir.
+    pub profile: String,
+    pub cdp_port: u16,
+    /// (site, user secret, password secret)
+    pub logins: Vec<(String, String, String)>,
+}
+
 /// The `guest:` block: settings applied inside the VM after provision, each an idempotent stage.
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct VmGuest {
@@ -122,6 +133,7 @@ pub struct VmGuest {
     pub claude_preseed: bool,
     pub herdr_at_boot: bool,
     pub tcc: Vec<VmTcc>,
+    pub browser: Option<VmBrowser>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -387,6 +399,12 @@ impl Manifest {
                         screensharing_off: opt_str(x.get("screensharing")).as_deref() == Some("off") || x.get("screensharing").and_then(|b| b.as_bool()) == Some(false),
                         claude_preseed: x.get("claude_preseed").and_then(|b| b.as_bool()).unwrap_or(false),
                         herdr_at_boot: x.get("herdr_at_boot").and_then(|b| b.as_bool()).unwrap_or(false),
+                        browser: x.get("browser").filter(|b| b.is_map()).map(|b| VmBrowser {
+                            app: opt_str(b.get("app")).unwrap_or_default(),
+                            profile: opt_str(b.get("profile")).unwrap_or_else(|| "~/.herdr-vm/chrome-profile".into()),
+                            cdp_port: b.get("cdp_port").and_then(|p| p.as_i64()).map(|p| p as u16).unwrap_or(9222),
+                            logins: b.get("logins").and_then(|l| l.as_seq()).map(|l| l.iter().map(|i| (opt_str(i.get("site")).unwrap_or_default(), opt_str(i.get("user")).unwrap_or_default(), opt_str(i.get("password")).unwrap_or_default())).collect()).unwrap_or_default(),
+                        }),
                         tcc: x.get("tcc").and_then(|t| t.as_seq()).map(|t| t.iter().map(|e| VmTcc {
                             client: opt_str(e.get("client")).unwrap_or_default(),
                             services: strs(e.get("services")),

@@ -114,6 +114,32 @@ struct TccDecl {
 #[derive(JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
+struct LoginDecl {
+    /// `google`.
+    site: String,
+    /// Secret name (in secrets.names) holding the account name.
+    user: String,
+    /// Secret name (in secrets.names) holding the password.
+    password: String,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct BrowserDecl {
+    /// `google-chrome` (install it with provision casks).
+    app: String,
+    /// Guest path of the Chrome user-data dir, default `~/.herdr-vm/chrome-profile`.
+    profile: Option<String>,
+    /// Remote debugging port, default 9222.
+    cdp_port: Option<u16>,
+    /// Sign these accounts in once, over the debugging port, with secrets read from the guest's gopass.
+    logins: Option<Vec<LoginDecl>>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 struct GuestDecl {
     /// `scutil --set` LocalHostName, HostName and ComputerName.
     hostname: Option<String>,
@@ -131,6 +157,8 @@ struct GuestDecl {
     herdr_at_boot: Option<bool>,
     /// Privacy (TCC) grants written straight into the guest's TCC.db with sqlite3. Needs SIP off in the guest; skipped with a warning when it is on.
     tcc: Option<Vec<TccDecl>>,
+    /// Chrome as a LaunchAgent with a persistent profile and a debugging port; Playwright MCP is registered against it.
+    browser: Option<BrowserDecl>,
 }
 
 #[derive(JsonSchema, Deserialize)]

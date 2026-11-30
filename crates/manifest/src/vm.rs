@@ -14,8 +14,10 @@ pub const VM_DRIVERS: [&str; 1] = ["tart"];
 pub const VM_KEYS: [&str; 13] =
     ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi", "guest"];
 const PROVISION_KEYS: [&str; 5] = ["brew", "npm", "run", "herdr", "casks"];
-const GUEST_KEYS: [&str; 8] =
-    ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot", "tcc"];
+const GUEST_KEYS: [&str; 9] =
+    ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot", "tcc", "browser"];
+const BROWSER_KEYS: [&str; 4] = ["app", "profile", "cdp_port", "logins"];
+const LOGIN_KEYS: [&str; 3] = ["site", "user", "password"];
 const TCC_KEYS: [&str; 3] = ["client", "services", "target"];
 /// Grantable privacy services (the `kTCCService` suffix).
 pub const TCC_SERVICES: [&str; 8] =
@@ -171,7 +173,57 @@ fn moshi_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>)
     }
 }
 
-fn guest_errors(wh: &str, n: &Node, has_secrets: bool, e: &mut Vec<String>) {
+fn browser_errors(wg: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>) {
+    let Some(m) = n.as_map() else {
+        e.push(format!("{wg} browser must be a map"));
+        return;
+    };
+    e.extend(unknown(&format!("{wg} browser"), m, &BROWSER_KEYS));
+    if m.get(&Key::s("app")).and_then(|a| a.as_str()) != Some("google-chrome") {
+        e.push(format!("{wg} browser app must be google-chrome (install it with provision casks)"));
+    }
+    if let Some(p) = m.get(&Key::s("profile")) {
+        if !p.as_str().is_some_and(|s| (s.starts_with("~/") || s.starts_with('/')) && !s.contains("..") && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-/~@+".contains(c))) {
+            e.push(format!("{wg} browser profile must be a guest path (absolute or ~/...) of letters, digits and . _ - /"));
+        }
+    }
+    if let Some(p) = m.get(&Key::s("cdp_port")) {
+        if !p.as_i64().is_some_and(|p| (1024..=65535).contains(&p)) {
+            e.push(format!("{wg} browser cdp_port must be a port from 1024 to 65535"));
+        }
+    }
+    if let Some(l) = m.get(&Key::s("logins")) {
+        let listed: HashSet<&str> = secrets.and_then(|s| s.get("names")).and_then(|n| n.as_seq()).map(|s| s.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+        match l.as_seq() {
+            None => e.push(format!("{wg} browser logins must be a list of {{site, user, password}}")),
+            Some(items) => {
+                if secrets.is_none() && !items.is_empty() {
+                    e.push(format!("{wg} browser logins need a secrets block that lists the user and password secrets under names"));
+                }
+                for it in items {
+                    let Some(im) = it.as_map() else {
+                        e.push(format!("{wg} browser logins entries must be maps"));
+                        continue;
+                    };
+                    e.extend(unknown(&format!("{wg} browser login"), im, &LOGIN_KEYS));
+                    if im.get(&Key::s("site")).and_then(|s| s.as_str()) != Some("google") {
+                        e.push(format!("{wg} browser login site must be google"));
+                    }
+                    for k in ["user", "password"] {
+                        match im.get(&Key::s(k)).and_then(|s| s.as_str()) {
+                            None => e.push(format!("{wg} browser login {k} must name a secret")),
+                            Some(t) if secrets.is_some() && !listed.contains(t) => e.push(format!("{wg} browser login {k} {t} is not listed under secrets names")),
+                            Some(_) => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn guest_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>) {
+    let has_secrets = secrets.is_some_and(|s| s.is_map());
     let Some(m) = n.as_map() else {
         e.push(format!("{wh}: guest must be a map"));
         return;
@@ -208,6 +260,9 @@ fn guest_errors(wh: &str, n: &Node, has_secrets: bool, e: &mut Vec<String>) {
         if a.as_str() != Some("off") && a.as_bool() != Some(false) {
             e.push(format!("{wg} screensharing must be off"));
         }
+    }
+    if let Some(b) = m.get(&Key::s("browser")) {
+        browser_errors(&wg, b, secrets, e);
     }
     if let Some(t) = m.get(&Key::s("tcc")) {
         match t.as_seq() {
@@ -343,7 +398,7 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
         moshi_errors(&wh, mo, m.get(&Key::s("secrets")), e);
     }
     if let Some(g) = m.get(&Key::s("guest")) {
-        guest_errors(&wh, g, m.get(&Key::s("secrets")).is_some_and(|s| s.is_map()), e);
+        guest_errors(&wh, g, m.get(&Key::s("secrets")), e);
     }
     if let Some(a) = m.get(&Key::s("android")) {
         match a.as_map() {

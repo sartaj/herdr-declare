@@ -115,6 +115,26 @@ pub fn put_secret(path: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// The value at `path`, or None when there is no such secret.
+pub fn get_secret(path: &str) -> Result<Option<String>> {
+    let o = gopass(&["show", "--password", path])?;
+    if o.ok() {
+        return Ok(Some(o.out_str().trim_end_matches('\n').to_string()));
+    }
+    if o.err_str().to_lowercase().contains("not found") || o.err_str().to_lowercase().contains("entry is not in the password store") {
+        return Ok(None);
+    }
+    let e = o.err_str();
+    let t: Vec<&str> = e.trim().lines().collect();
+    Err(Error::Cmd { what: "gopass show".into(), code: o.code, detail: t[t.len().saturating_sub(3)..].join(" | ") })
+}
+
+/// Remove a secret (no error when it is already gone).
+pub fn remove_secret(path: &str) -> Result<()> {
+    let _ = gopass(&["rm", "--force", path])?;
+    Ok(())
+}
+
 fn is_age_key(s: &str) -> bool {
     s.starts_with("age1") && s.len() > 20 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
