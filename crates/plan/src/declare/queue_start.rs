@@ -182,22 +182,22 @@ impl<'a> Declare<'a> {
             ["agent", "start", name, "--kind", &kind, "--pane", &pane, "--timeout", "60000"].map(String::from).to_vec();
         argv.push("--".into());
         argv.extend(args);
-        // claude takes its first prompt as the last argument; other kinds get it sent once they are up
-        let send_after = match (&prompt, kind.as_str()) {
-            (Some(t), "claude") => {
-                argv.push("--".into());
-                argv.push(t.clone());
-                None
-            }
-            (Some(t), _) => Some(t.clone()),
-            _ => None,
-        };
+        // the first prompt is sent once the agent is up: herdr refuses multi-line agent arguments
+        let send_after = prompt;
         let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
         let (rc, out) = cli_run(&refs);
         self.forget();
         if rc != 0 {
-            self.say("!", &format!("agent {name}: herdr agent start failed (rc={rc}): {}", out.trim().lines().next().unwrap_or("")));
-            self.dlog(name, "start failed", "declare.start");
+            let why = out.trim().lines().next().unwrap_or("").to_string();
+            if matches!(self.client.agent_get(name), Ok(Some(_))) {
+                // registered but not ready (for example a trust dialog): it is running, the prompt is not sent
+                self.say("!", &format!("agent {name}: started but not ready ({why}); first prompt not sent"));
+                self.sup.messaged.insert(name.to_string());
+                self.dlog(name, "started, not ready", "declare.start");
+            } else {
+                self.say("!", &format!("agent {name}: herdr agent start failed (rc={rc}): {why}"));
+                self.dlog(name, "start failed", "declare.start");
+            }
             return;
         }
         if let Some(t) = send_after {
