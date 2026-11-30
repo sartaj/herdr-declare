@@ -34,20 +34,24 @@ pub fn open_item_exists(env: &Env, src: &str) -> Option<String> {
     open.into_iter().find(|(id, s)| s == src && !done.contains(id)).map(|(id, _)| id)
 }
 
-fn ledger_args(env: &Env, title: &str, src: &str) -> Vec<String> {
-    let ledger = env.orch_dir().join("ledger.py");
-    [
-        env.python.as_str(), &ledger.to_string_lossy(), "add", "--owner", "coordinator", "--kind", "blocked", "--to",
-        "sartaj", "--title", title, "--due", "15m", "--source", src,
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
+/// The `add` command line, or None when `globals.ledger_script` is not set.
+fn ledger_args(env: &Env, title: &str, src: &str) -> Option<Vec<String>> {
+    let ledger = env.ledger_script.as_deref()?;
+    Some(
+        [
+            env.python.as_str(), ledger, "add", "--owner", "coordinator", "--kind", "blocked", "--to",
+            env.owner.as_str(), "--title", title, "--due", "15m", "--source", src,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
+    )
 }
 
 /// `ledger.py add`, waiting for the id.
 pub fn ledger_add(env: &Env, title: &str, src: &str) -> Result<String, String> {
-    let (rc, out, err) = run_cmd(&ledger_args(env, title, src), Duration::from_secs(30), None, None);
+    let Some(argv) = ledger_args(env, title, src) else { return Err("no globals.ledger_script".into()) };
+    let (rc, out, err) = run_cmd(&argv, Duration::from_secs(30), None, None);
     if rc != 0 {
         let e = err.trim();
         return Err(if e.is_empty() { "ledger add failed".into() } else { e.into() });
@@ -102,7 +106,7 @@ pub fn escalate_screen(env: &Env, agent: &str, pane: &str, kind: &str, question:
     let question = question.as_str();
     let src = format!("approval:{agent}:{hash}");
     if dry {
-        return (format!("would open a ledger item (source {src}) and text Sartaj"), None);
+        return (format!("would open a ledger item (source {src}) and text the owner"), None);
     }
     let existing = open_item_exists(env, &src);
     let title = format!(
@@ -112,6 +116,7 @@ pub fn escalate_screen(env: &Env, agent: &str, pane: &str, kind: &str, question:
     );
     let (lid, note) = match &existing {
         Some(id) => (Some(id.clone()), format!("ledger {id} (already open)")),
+        None if env.ledger_script.is_none() => (None, "no ledger configured".to_string()),
         None => match ledger_add(env, &title, &src) {
             Ok(id) => (Some(id.clone()), format!("ledger {id}")),
             Err(e) => (None, format!("ledger failed: {}", one_line(&e, 80))),
@@ -121,7 +126,7 @@ pub fn escalate_screen(env: &Env, agent: &str, pane: &str, kind: &str, question:
         env,
         agent,
         &format!(
-            "Evergreen approvals: {agent} is waiting on you ({kind} dialog, {}). Not answered: {}. Pane {pane}.",
+            "herdr-declare approvals: {agent} is waiting on you ({kind} dialog, {}). Not answered: {}. Pane {pane}.",
             one_line(question, 70),
             one_line(reason, 90)
         ),
@@ -162,13 +167,15 @@ pub fn escalate_hook(env: &Env, agent: &str, pane: &str, tool: &str, question: &
             "{agent} pane {pane} asked for a {tool} call the policy will not approve ({reason_code}): {}",
             one_line(question, 110)
         );
-        spawn_detached(&ledger_args(env, &title, &src));
+        if let Some(argv) = ledger_args(env, &title, &src) {
+            spawn_detached(&argv);
+        }
     }
     throttled_text(
         env,
         agent,
         &format!(
-            "Evergreen approvals: {agent} is waiting on you ({tool} call, {}). Not answered: {reason_code}. Pane {pane}.",
+            "herdr-declare approvals: {agent} is waiting on you ({tool} call, {}). Not answered: {reason_code}. Pane {pane}.",
             one_line(question, 70)
         ),
         true,

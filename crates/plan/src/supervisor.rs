@@ -7,8 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-pub const DEFAULT_EMP_SCRIPT: [&str; 4] = [".claude", "skills", "co-ceo", "employees.sh"];
-pub const DISABLED_PAUSE_PROMPT: &str = "[co-CEO] Your loop is turned off in the herdr-declare manifest. Finish the current unit, set the first status: line of state.md to 'stopped: disabled in config', and do not schedule another wake.";
+pub const DISABLED_PAUSE_PROMPT: &str = "[herdr-declare] Your loop is turned off in the herdr-declare manifest. Finish the current unit, set the first status: line of state.md to 'stopped: disabled in config', and do not schedule another wake.";
 /// The CLI drops recurring jobs 30 days after creation, so replace them a few days early.
 const LOOP_REINSTALL_AFTER: i64 = 25 * 86400;
 const LOOP_JOB_LIFE: i64 = 30 * 86400;
@@ -108,14 +107,9 @@ impl<'a> Supervisor<'a> {
         let log_file = gs(&cfg["globals"], "supervise_log").unwrap_or("").to_string();
         let log_dir = Path::new(&log_file).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let sup = format!("{log_dir}/supervise-state");
-        let emp_script = std::env::var("ORCH_EMPLOYEES_SH").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
-            let root = gs(cfg, "_repo_root").unwrap_or("");
-            let mut p = std::path::PathBuf::from(root);
-            for part in DEFAULT_EMP_SCRIPT {
-                p.push(part);
-            }
-            p.to_string_lossy().into_owned()
-        });
+        // `runtime.globals.employees_script` (or ORCH_EMPLOYEES_SH, resolved in config load): the script that
+        // starts an agent session. Unset means the supervisor never restarts a session itself.
+        let emp_script = gs(&cfg["globals"], "employees_script").unwrap_or("").to_string();
         if !dry {
             let _ = std::fs::create_dir_all(&sup);
         }
@@ -317,6 +311,10 @@ impl<'a> Supervisor<'a> {
             return false;
         }
         let env = vec![("EMP_PROMPT".to_string(), gs(self.g, "resume_prompt").unwrap_or("").to_string())];
+        if self.emp_script.is_empty() {
+            self.log(n, "restart skipped: no runtime.globals.employees_script", "restart");
+            return false;
+        }
         let argv = vec![self.emp_script.clone(), "start".to_string(), n.to_string()];
         if self.run.run(&argv, Some(&env)).0 != 0 {
             return false;
@@ -523,7 +521,7 @@ impl<'a> Supervisor<'a> {
     fn act_restart(&mut self, rule: &Value, ctx: &Ctx) -> String {
         let (n, st) = (ctx.name.as_str(), ctx.st.as_str());
         let fail_text = Self::fmt_name(
-            gs(rule, "fail_alert_text").unwrap_or("Evergreen supervisor: could not restart {name}. Check herdr."),
+            gs(rule, "fail_alert_text").unwrap_or("herdr-declare supervisor: could not restart {name}. Check herdr."),
             ctx,
         );
         let rm = format!("{}/{n}.restart", self.sup);
@@ -542,7 +540,7 @@ impl<'a> Supervisor<'a> {
                 if re_search(gs(rule, "output").unwrap_or(""), &tail, true) {
                     let (k, t) = (gs(rule, "alert_key").unwrap_or(""), Self::fmt_name(gs(rule, "alert_text").unwrap_or(""), ctx));
                     self.alert(k, &t);
-                    return "restarted but still logged out, texted Sartaj".into();
+                    return "restarted but still logged out, texted the owner".into();
                 }
                 return "login prompt, restarted with current login".into();
             }
@@ -585,7 +583,7 @@ impl<'a> Supervisor<'a> {
         let (mut blocked, mut proposed) = (String::new(), String::new());
         let lines = read_text(&ctx.file).map(|t| py_splitlines(&t)).unwrap_or_default();
         for l in &lines {
-            if blocked.is_empty() && re_search(r"^blocked on Sartaj:", l, true) {
+            if blocked.is_empty() && re_search(r"^blocked on [^:]+:", l, true) {
                 blocked = l.clone();
             }
             if proposed.is_empty() && re_search(r"^proposed while blocked:", l, true) {

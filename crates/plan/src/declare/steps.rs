@@ -260,7 +260,8 @@ impl<'a> Declare<'a> {
         let machine = hd_manifest::machine();
         let log_dir = gs(&self.cfg["globals"], "supervise_log")
             .and_then(|l| Path::new(l).parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from(&machine.home).join("Library/Logs/evergreen"));
+            .unwrap_or_else(|| PathBuf::from(&machine.home).join("Library/Logs/herdr-declare"));
+        let prefix = gs(&self.cfg["globals"], "label_prefix").unwrap_or("com.herdr-declare").to_string();
         for j in &jobs {
             let had = st.section("jobs").get(&j.id).cloned();
             if j.bootstrap_only {
@@ -293,7 +294,7 @@ impl<'a> Declare<'a> {
                 }
                 continue;
             }
-            let label = j.label.clone().unwrap_or_else(|| format!("com.evergreen.{}", j.id));
+            let label = j.label.clone().unwrap_or_else(|| format!("{}.{}", prefix, j.id));
             let command: Vec<String> = j.command.iter().map(|c| hd_manifest::expand_tokens(c, &machine)).collect();
             let env: IndexMap<String, String> = j.env.iter().map(|(k, v)| (k.clone(), hd_manifest::expand_tokens(v, &machine))).collect();
             let text = render_plist(&PlistSpec {

@@ -14,7 +14,7 @@ mod runner_cmd;
 mod wave2;
 
 #[derive(Parser)]
-#[command(name = "herdr-declare", version, about = "Declared agents, loops and approvals for the Evergreen herdr setup")]
+#[command(name = "herdr-declare", version, about = "Declared agents, loops and approvals for herdr")]
 struct Cli {
     /// The managed repo (default: HERDR_DECLARE_ROOT, else the nearest directory up from the cwd holding .herdr-declared/.herdr-declare.yml)
     #[arg(long, global = true)]
@@ -112,7 +112,7 @@ enum Cmd {
         #[arg(long)]
         seed: bool,
     },
-    /// Prompt the co-CEO
+    /// Prompt the coordinator agent
     Talk { text: Option<String> },
     /// Show the approval suggestion for the focused pane
     AskHere,

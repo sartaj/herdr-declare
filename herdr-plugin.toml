@@ -45,7 +45,7 @@ command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-decl
 [[actions]]
 id = "talk"
 title = "herdr-declare: talk"
-description = "Send a line to the co-CEO."
+description = "Send a line to the coordinator agent."
 command = ["/bin/sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-declare\" action talk"]
 
 [[actions]]

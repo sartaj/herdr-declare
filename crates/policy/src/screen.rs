@@ -43,9 +43,9 @@ pub fn clear_state(env: &Env, agent: &str, dry: bool, out: &mut dyn FnMut(&str))
         out(&format!("(dry) {agent}: dialog gone, would clear episode {}", st.get("hash").map(crate::util::py_str).unwrap_or_default()));
         return;
     }
-    if let Some(lid) = st.get("ledger_id").and_then(|l| l.as_str()) {
+    if let (Some(lid), Some(script)) = (st.get("ledger_id").and_then(|l| l.as_str()), env.ledger_script.as_deref()) {
         let argv: Vec<String> = [
-            env.python.as_str(), &env.orch_dir().join("ledger.py").to_string_lossy(), "close", lid, "--result",
+            env.python.as_str(), script, "close", lid, "--result",
             "dialog no longer blocking (answered by hand or gone)",
         ]
         .iter()
