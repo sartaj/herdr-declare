@@ -6,7 +6,7 @@ use crate::node::{Key, Node};
 
 const ACTIONS: [&str; 11] = ["open", "wait_text", "click_text", "key", "type", "type_secret", "wait", "notify", "expect_text_any", "ask", "type_var"];
 /// Modifier keys of a step, next to its one action.
-const MODIFIERS: [&str; 6] = ["timeout", "exact", "nth", "pick", "not_text", "into"];
+const MODIFIERS: [&str; 7] = ["timeout", "exact", "nth", "pick", "not_text", "into", "offset"];
 const TEXT_ACTS: [&str; 3] = ["wait_text", "click_text", "expect_text_any"];
 const SEQ_KEYS: [&str; 4] = ["run", "check", "steps", "before_exec"];
 
@@ -74,6 +74,16 @@ fn step(wh: &str, n: &Node, secrets: &HashSet<&str>, has_secrets: bool, e: &mut 
         match text(x) {
             Some(t) => mt.not_text = Some(t.to_string()),
             None => e.push(format!("{wh}: not_text must be the text that must not be on screen")),
+        }
+    }
+    if let Some(x) = m.get(&Key::s("offset")) {
+        if act != "click_text" {
+            e.push(format!("{wh}: offset only applies to click_text"));
+        }
+        let xy: Option<Vec<i64>> = x.as_seq().map(|l| l.iter().filter_map(|n| n.as_i64()).collect());
+        match xy.filter(|v| v.len() == 2 && v.iter().all(|n| n.abs() <= 4000)) {
+            Some(v) => mt.offset = Some((v[0] as i32, v[1] as i32)),
+            None => e.push(format!("{wh}: offset must be [x, y] in screen pixels, for example [380, 0]")),
         }
     }
     if m.contains_key(&Key::s("into")) && act != "ask" {
