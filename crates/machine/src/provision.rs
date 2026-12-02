@@ -69,9 +69,15 @@ pub fn steps(s: &ProvisionSpec) -> Vec<Step> {
     }
     for (i, c) in s.run.iter().enumerate() {
         let short: String = c.chars().take(60).collect();
-        v.push(Step { id: format!("run:{i}"), label: format!("run {short}") });
+        // keyed by content too: an edited or inserted command is a new step, not one already done
+        v.push(Step { id: format!("run:{i}:{:016x}", run_hash(c)), label: format!("run {short}") });
     }
     v
+}
+
+/// FNV-1a of a run command, for its step id.
+fn run_hash(c: &str) -> u64 {
+    c.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
 }
 
 const ENV: &str = "export PATH=/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 NONINTERACTIVE=1; ";
@@ -138,7 +144,7 @@ pub fn run_step(d: &dyn Driver, vm: &str, step: &Step, s: &ProvisionSpec) -> Res
         zsh("npm install -g \"$1\"", &[p])
     } else if step.id == "herdr" {
         zsh(HERDR_SCRIPT, &[HERDR_DECLARE_REPO])
-    } else if let Some(i) = step.id.strip_prefix("run:").and_then(|i| i.parse::<usize>().ok()) {
+    } else if let Some(i) = step.id.strip_prefix("run:").and_then(|r| r.split(':').next()).and_then(|i| i.parse::<usize>().ok()) {
         let c = s.run.get(i).ok_or_else(|| Error::msg(format!("no run command {i}")))?;
         zsh(c, &[])
     } else {
