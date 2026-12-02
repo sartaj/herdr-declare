@@ -45,6 +45,15 @@ pub enum MachineKind {
         /// The value; read from stdin (hidden on a terminal) when omitted
         value: Option<String>,
     },
+    /// The fixed address to view the machine's display from a VNC app (needs `vnc_port`, or a running VM)
+    Vnc {
+        name: String,
+        /// Print the VNC password too (it changes on every boot)
+        #[arg(long)]
+        show_password: bool,
+    },
+    /// Forward the machine's fixed `vnc_port` to its live VNC port (run by the LaunchAgent `machine up` installs)
+    VncProxy { name: String },
     /// PNG of the guest screen (the VNC display when the machine has one): bytes on stdout, or -o FILE
     Screenshot {
         name: String,
@@ -220,7 +229,56 @@ fn boot(c: &Ctx, wait: bool) -> Result<(), String> {
         std::fs::create_dir_all(p).map_err(|e| format!("cannot create shared dir {}: {e}", p.display()))?;
     }
     c.drv.run_detached(&c.decl.name, &hmc::RunOpts { dirs, vnc: c.decl.display == "vnc", vnc_hypervisor: c.decl.display == "vnc-hypervisor", network: c.decl.network.clone() }).map_err(|e| e.to_string())?;
+    if c.decl.display == "vnc-hypervisor" {
+        hand_off_vnc_password(c);
+    }
     if wait { wait_exec(c) } else { Ok(()) }
+}
+
+/// After a boot wrote vnc.json: with gopass secrets, keep the new password at `<prefix>/vnc-password` (stdin, never argv).
+fn hand_off_vnc_password(c: &Ctx) {
+    let Some(s) = c.decl.secrets.as_ref().filter(|s| s.provider == "gopass") else { return };
+    let Ok(info) = c.drv.vnc_info(&c.decl.name) else { return };
+    let path = format!("{}/vnc-password", s.prefix);
+    match hmc::secrets::put_secret(&path, &info.password) {
+        Ok(()) => println!("{}: VNC password stored in gopass at {path}", c.decl.name),
+        Err(e) => eprintln!("{}: could not store the VNC password in gopass at {path}: {e}", c.decl.name),
+    }
+}
+
+/// With `vnc_port` set, keep a per-machine LaunchAgent running `machine vnc-proxy` (left in place by `machine down`).
+fn ensure_vnc_proxy(c: &Ctx) -> Result<(), String> {
+    let Some(port) = c.decl.vnc_port else { return Ok(()) };
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find own path: {e}"))?;
+    let argv: Vec<String> = [exe.to_string_lossy().into_owned(), "--root".into(), hm::repo_root().to_string_lossy().into_owned(), "machine".into(), "vnc-proxy".into(), c.decl.name.clone()].to_vec();
+    let env: Vec<(String, String)> = std::env::var("ORCH_DECLARE_STATE").ok().filter(|v| !v.is_empty()).map(|v| ("ORCH_DECLARE_STATE".to_string(), v)).into_iter().collect();
+    let log = c.drv.vm_dir(&c.decl.name).join("vnc-proxy.log");
+    let what = hmc::vnc_endpoint::install_agent(&c.decl.name, &argv, &env, &log).map_err(|e| e.to_string())?;
+    println!("{}: VNC proxy on port {port} ({what}, {})", c.decl.name, hmc::vnc_endpoint::label(&c.decl.name));
+    Ok(())
+}
+
+fn vnc_cmd(c: &Ctx, show_password: bool) -> Result<(), String> {
+    let name = &c.decl.name;
+    if c.decl.display != "vnc-hypervisor" {
+        return Err(format!("machine {name} has no hypervisor VNC display: declare display: vnc-hypervisor"));
+    }
+    let live = c.drv.vnc_info(name).ok();
+    let port = c.decl.vnc_port.or(live.as_ref().map(|i| i.port)).ok_or_else(|| format!("{name} has no live VNC port yet: machine up {name}"))?;
+    let host = hmc::vnc_endpoint::lan_host().ok_or("cannot work out this Mac's LAN name or address")?;
+    println!("vnc://{host}:{port}");
+    if c.decl.vnc_port.is_some() && live.is_none() {
+        println!("(the VM has no live display right now: connections fail until machine up {name})");
+    }
+    match c.decl.secrets.as_ref().filter(|s| s.provider == "gopass") {
+        Some(s) => println!("password: gopass show {}/vnc-password (it changes on every boot)", s.prefix),
+        None => println!("password: {} (field password, mode 0600; it changes on every boot)", c.drv.vnc_file(name).display()),
+    }
+    if show_password {
+        let i = live.ok_or_else(|| format!("{name} has no live VNC display, so no password"))?;
+        println!("{}", i.password);
+    }
+    Ok(())
 }
 
 fn wait_exec(c: &Ctx) -> Result<(), String> {
@@ -456,6 +514,7 @@ fn up(c: &Ctx) -> Result<(), String> {
             }
         })?;
     }
+    ensure_vnc_proxy(c)?;
     provision_and_secrets(c)?;
     run_pending_ui(c)?;
     println!("{}: up", c.decl.name);
@@ -561,6 +620,13 @@ pub fn machine(kind: MachineKind) -> ExitCode {
             };
             hmc::ui::write_answer(&c.drv, &name, &var, &v).map_err(|e| e.to_string())?;
             println!("{name}: answer for {var} saved (read once, then deleted)");
+            Ok(ExitCode::SUCCESS)
+        }
+        MachineKind::Vnc { name, show_password } => vnc_cmd(&ctx(&name)?, show_password).map(|_| ExitCode::SUCCESS),
+        MachineKind::VncProxy { name } => {
+            let c = ctx(&name)?;
+            let port = c.decl.vnc_port.ok_or_else(|| format!("machine {name} declares no vnc_port"))?;
+            hmc::vnc_endpoint::run_proxy(port, c.drv.vnc_file(&name)).map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
         }
         MachineKind::Ssh { name } => {

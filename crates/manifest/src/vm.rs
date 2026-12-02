@@ -11,8 +11,8 @@ use crate::raw::loop_name_re;
 type Map_ = IndexMap<Key, Node>;
 
 pub const VM_DRIVERS: [&str; 1] = ["tart"];
-pub const VM_KEYS: [&str; 15] =
-    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi", "guest", "ui", "ssh_user"];
+pub const VM_KEYS: [&str; 16] =
+    ["driver", "image", "cpu", "memory", "disk", "display", "network", "vnc_port", "dirs", "provision", "secrets", "android", "moshi", "guest", "ui", "ssh_user"];
 const PROVISION_KEYS: [&str; 6] = ["brew", "npm", "run", "herdr", "casks", "homebrew"];
 const GUEST_KEYS: [&str; 10] =
     ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot", "tcc", "browser", "auto_login"];
@@ -350,6 +350,14 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
             e.push(format!("{wh}: display must be vnc, vnc-hypervisor or none"));
         }
     }
+    if let Some(p) = m.get(&Key::s("vnc_port")) {
+        if !p.as_i64().is_some_and(|p| (1024..=65535).contains(&p)) {
+            e.push(format!("{wh}: vnc_port must be a port from 1024 to 65535"));
+        }
+        if m.get(&Key::s("display")).and_then(|d| d.as_str()) != Some("vnc-hypervisor") {
+            e.push(format!("{wh}: vnc_port needs display: vnc-hypervisor"));
+        }
+    }
     if let Some(n) = m.get(&Key::s("network")) {
         let ok = n.as_str().is_some_and(|n| {
             n == "nat" || n == "softnet" || n.strip_prefix("bridged:").is_some_and(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_alphanumeric() || " -_.".contains(c)))
@@ -450,6 +458,14 @@ pub fn vm_errors(doc: &Node, agents: &Map_) -> Vec<String> {
                 for (n, spec) in mm {
                     vm_one(n, spec, &mut e);
                     declared.insert(n.py_str());
+                }
+                let mut ports: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
+                for (n, spec) in mm {
+                    if let Some(p) = spec.get("vnc_port").and_then(|p| p.as_i64()) {
+                        if let Some(other) = ports.insert(p, n.py_str()) {
+                            e.push(format!("machine {}: vnc_port {p} is already used by machine {other}", n.py_str()));
+                        }
+                    }
                 }
                 // every driver today is macOS; the cap counts them all
                 if mm.len() > MAX_MACOS_VMS {

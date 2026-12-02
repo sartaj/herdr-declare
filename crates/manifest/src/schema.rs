@@ -274,6 +274,9 @@ struct MachineDecl {
     display: Option<String>,
     /// `nat` (default), `softnet` or `bridged:<interface>`, for example `bridged:en0`.
     network: Option<String>,
+    /// Fixed host port (1024-65535, unique across machines) that `machine vnc-proxy` forwards to the live hypervisor VNC port. Needs `display: vnc-hypervisor`.
+    #[schemars(range(min = 1024, max = 65535))]
+    vnc_port: Option<u16>,
     /// share name -> host path, mounted at /Volumes/My Shared Files/<name>.
     dirs: Option<Map<String>>,
     provision: Option<Provision>,

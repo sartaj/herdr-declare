@@ -189,6 +189,8 @@ pub struct VmDecl {
     pub display: String,
     /// `nat` (default), `softnet` or `bridged:<interface>`.
     pub network: String,
+    /// Fixed host port that forwards to the VM's hypervisor VNC display (`machine vnc-proxy`); needs `display: vnc-hypervisor`.
+    pub vnc_port: Option<u16>,
     /// share name -> host path (`~` expanded by the consumer).
     pub dirs: IndexMap<String, String>,
     pub provision: VmProvision,
@@ -390,6 +392,7 @@ impl Manifest {
                     disk_gb: opt_str(s.get("disk")).and_then(|m| size_mb(&m)).map(|mb| mb.div_ceil(1024)),
                     display: opt_str(s.get("display")).unwrap_or_else(|| "none".into()),
                     network: opt_str(s.get("network")).unwrap_or_else(|| "nat".into()),
+                    vnc_port: s.get("vnc_port").and_then(|p| p.as_i64()).map(|p| p as u16),
                     dirs: str_map(s.get("dirs")),
                     provision: VmProvision {
                         brew: strs(p.and_then(|p| p.get("brew"))),

@@ -14,6 +14,7 @@ pub mod tart;
 pub mod vnc_info;
 pub mod ui;
 pub mod vnc;
+pub mod vnc_endpoint;
 
 pub use proc::Out;
 pub use tart::Tart;
