@@ -23,7 +23,7 @@ const TCC_KEYS: [&str; 3] = ["client", "services", "target"];
 pub const TCC_SERVICES: [&str; 8] =
     ["ScreenCapture", "Accessibility", "AppleEvents", "ListenEvent", "PostEvent", "SystemPolicyAllFiles", "Camera", "Microphone"];
 const SECRETS_KEYS: [&str; 5] = ["provider", "prefix", "names", "env_vars", "files"];
-const MOSHI_KEYS: [&str; 4] = ["pair_token", "hooks", "host_access", "name"];
+const MOSHI_KEYS: [&str; 5] = ["pair_token", "hooks", "host_access", "name", "deliver"];
 const SECRET_PROVIDERS: [&str; 1] = ["gopass"];
 const DISPLAYS: [&str; 3] = ["vnc", "vnc-hypervisor", "none"];
 /// Apple's license, and the Virtualization framework, allow two macOS VMs per Mac.
@@ -161,6 +161,11 @@ fn moshi_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>)
         match h.as_seq() {
             Some(s) if s.iter().all(|x| x.as_str().is_some_and(|t| hook_target_re().is_match(t))) => {}
             _ => e.push(format!("{wh}: moshi hooks must be a list of agent names like claude, codex")),
+        }
+    }
+    if let Some(d) = m.get(&Key::s("deliver")) {
+        if !d.as_seq().is_some_and(|s| !s.is_empty() && s.iter().all(|x| x.as_str().is_some_and(|t| !t.is_empty() && !t.contains('\0')))) {
+            e.push(format!("{wh}: moshi deliver must be a command as a list of strings (it gets the host link on stdin)"));
         }
     }
     if m.get(&Key::s("host_access")).is_some_and(|b| b.as_bool().is_none()) {

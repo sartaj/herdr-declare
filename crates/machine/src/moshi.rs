@@ -24,6 +24,8 @@ pub struct MoshiSpec {
     pub hooks: Vec<String>,
     pub host_access: bool,
     pub name: String,
+    /// Host command that gets the host link on stdin (never argv), run before the QR code.
+    pub deliver: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -111,17 +113,30 @@ fi
 
 if [ "$hostaccess" = 1 ]; then
   if moshi-hook host list </dev/null 2>&1 | grep -qi 'no host pairings'; then
-    h="$(scutil --get LocalHostName 2>/dev/null || true)"
-    if [ -n "$h" ]; then h="$h.local"; else h="$fallback"; fi
-    rc=0
-    out="$(moshi-hook host setup --host "$h" --name "$name" --json </dev/null 2>&1)" || rc=$?
-    if [ "$rc" -ne 0 ]; then
-      printf '%s\n' "$out" | tail -n 6 >&2
+    # advertise the LAN address (reachable over a VPN too, where .local names usually are not)
+    h="$(ipconfig getifaddr en0 2>/dev/null || true)"
+    [ -n "$h" ] || { h="$(scutil --get LocalHostName 2>/dev/null || true)"; [ -n "$h" ] && h="$h.local"; }
+    [ -n "$h" ] || h="$fallback"
+    # `host setup` prints the pending link, then blocks until the phone claims it (or it expires). Run it
+    # detached so the link reaches the Mac (and the phone) while it waits; the log is 0600 and removed later.
+    log="$HOME/.herdr-vm/moshi-setup.log"
+    mkdir -p "$HOME/.herdr-vm"; : > "$log"; chmod 600 "$log"
+    nohup moshi-hook host setup --host "$h" --name "$name" --json </dev/null >"$log" 2>&1 &
+    out=""
+    for _ in $(seq 1 60); do
+      out="$(grep -m1 -o '{.*"deepLink".*}' "$log" 2>/dev/null || true)"
+      [ -n "$out" ] && break
+      kill -0 $! 2>/dev/null || break
+      sleep 1
+    done
+    if [ -z "$out" ]; then
+      # never echo a link back: drop any line that carries one
+      grep -v -i 'deeplink\|moshi://' "$log" | tail -n 6 >&2
       exit 12
     fi
-    echo "host access: set up for $h"
+    echo "host access: link ready for $h"
     # the Mac reads this line (it holds the one-time link) and drops it from what it prints
-    printf 'HOSTSETUP:%s\n' "$(printf %s "$out" | tr -d '\n')"
+    printf 'HOSTSETUP:%s\n' "$out"
   else
     echo "host access: already claimed from the phone"
   fi
@@ -165,11 +180,28 @@ fn claimed(d: &dyn Driver, vm: &str) -> bool {
 
 /// Hand the one-time link to the phone two ways: a Moshi inbox notification from the guest (best effort), and a
 /// QR code image opened on the Mac. Then wait for the claim until the link expires. The link is never printed.
-fn deliver_and_wait(d: &dyn Driver, vm: &str, link: &str, expires_at: Option<&str>, lines: &mut Vec<String>) -> Result<bool> {
+fn deliver_and_wait(d: &dyn Driver, vm: &str, link: &str, expires_at: Option<&str>, deliver: &[String], lines: &mut Vec<String>) -> Result<bool> {
     let notify = ["/bin/bash", "-c", "export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; moshi-hook notify --strict --source herdr-declare --title 'Pair this host' ", "hd-guest"].map(String::from).to_vec();
     match d.exec(vm, &notify, Some(link.as_bytes()), Duration::from_secs(90)) {
         Ok(o) if o.ok() => lines.push("host access: link sent to the Moshi inbox".into()),
         _ => lines.push("host access: Moshi inbox notification did not go through".into()),
+    }
+    if let Some((cmd, rest)) = deliver.split_first() {
+        use std::io::Write;
+        let sent = std::process::Command::new(cmd)
+            .args(rest)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .and_then(|mut c| {
+                if let Some(mut i) = c.stdin.take() {
+                    i.write_all(link.as_bytes())?;
+                }
+                c.wait()
+            })
+            .is_ok_and(|s| s.success());
+        lines.push(if sent { "host access: link handed to the deliver command".into() } else { "host access: the deliver command failed".into() });
     }
     let png = std::env::temp_dir().join(format!("herdr-declare-moshi-{vm}-{}.png", std::process::id()));
     match crate::qr::write_png(link, &png) {
@@ -219,7 +251,7 @@ pub fn stage(d: &dyn Driver, vm: &str, s: &MoshiSpec) -> Result<Outcome> {
     let pick = |ks: &[&str]| ks.iter().find_map(|k| v.get(*k).and_then(Value::as_str)).map(String::from);
     let Some(link) = pick(&["deepLink", "deeplink", "deep_link"]) else { return Ok(Outcome::Done(lines)) };
     let expires = pick(&["expiresAt", "expires_at"]);
-    if deliver_and_wait(d, vm, &link, expires.as_deref(), &mut lines)? {
+    if deliver_and_wait(d, vm, &link, expires.as_deref(), &s.deliver, &mut lines)? {
         lines.push("host access: claimed from the phone".into());
         Ok(Outcome::Done(lines))
     } else {

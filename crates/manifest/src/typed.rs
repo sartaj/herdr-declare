@@ -174,6 +174,8 @@ pub struct VmMoshi {
     pub host_access: bool,
     /// Display name in Moshi; the machine name by default.
     pub name: String,
+    /// Host command that gets the one-time host link on stdin (for example a script that texts it to the owner).
+    pub deliver: Vec<String>,
 }
 
 /// A declared VM. Not `Machine`: that is the host the manifest loads on.
@@ -416,6 +418,7 @@ impl Manifest {
                             hooks: if hooks.is_empty() { vec!["claude".into()] } else { hooks },
                             host_access: x.get("host_access").and_then(|b| b.as_bool()).unwrap_or(false),
                             name: opt_str(x.get("name")).unwrap_or_else(|| name.clone()),
+                            deliver: strs(x.get("deliver")),
                         }
                     }),
                     guest: s.get("guest").filter(|x| x.is_map()).map(|x| VmGuest {

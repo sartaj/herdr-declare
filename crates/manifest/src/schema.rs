@@ -255,6 +255,8 @@ struct MoshiDecl {
     host_access: Option<bool>,
     /// Display name in Moshi, default the machine name.
     name: Option<String>,
+    /// Host command (argv) that gets the one-time host link on stdin, for example a script that texts it to you.
+    deliver: Option<Vec<String>>,
 }
 
 #[derive(JsonSchema, Deserialize)]

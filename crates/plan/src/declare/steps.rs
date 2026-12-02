@@ -439,7 +439,7 @@ impl<'a> Declare<'a> {
     fn machine_moshi_spec(m: &VmDecl) -> Option<hmc::moshi::MoshiSpec> {
         let x = m.moshi.as_ref()?;
         let prefix = m.secrets.as_ref()?.prefix.clone();
-        Some(hmc::moshi::MoshiSpec { machine: m.name.clone(), prefix, pair_token: x.pair_token.clone(), hooks: x.hooks.clone(), host_access: x.host_access, name: x.name.clone() })
+        Some(hmc::moshi::MoshiSpec { machine: m.name.clone(), prefix, pair_token: x.pair_token.clone(), hooks: x.hooks.clone(), host_access: x.host_access, name: x.name.clone(), deliver: x.deliver.clone() })
     }
 
     fn machine_guest_spec(m: &VmDecl) -> Option<hmc::guest::GuestSpec> {
