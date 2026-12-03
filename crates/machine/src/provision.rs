@@ -173,8 +173,9 @@ fn zsh(script: &str, args: &[&str]) -> Vec<String> {
 const ENV_LINUX: &str = "export PATH=/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 NONINTERACTIVE=1; ";
 
 /// A login bash on a Linux guest (Ubuntu has no zsh), the script as one argv word, values as positional parameters.
+/// The script runs in a subshell: with `set -e` in the login shell itself, its logout handling turns `exit 0` into 1.
 fn bash(script: &str, args: &[&str]) -> Vec<String> {
-    let mut a: Vec<String> = ["/bin/bash", "-lc", &format!("{ENV_LINUX}{script}"), "hd-provision"].map(String::from).to_vec();
+    let mut a: Vec<String> = ["/bin/bash", "-lc", &format!("{ENV_LINUX}(\n{script}\n)"), "hd-provision"].map(String::from).to_vec();
     a.extend(args.iter().map(|s| s.to_string()));
     a
 }
