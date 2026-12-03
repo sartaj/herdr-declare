@@ -239,6 +239,7 @@ mkdir -p "$HOME/.local/bin"
 ln -sf "$d/target/release/herdr-declare" "$HOME/.local/bin/herdr-declare"
 grep -qF '.local/bin' "$HOME/.profile" 2>/dev/null || printf '%s
 ' 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.profile"
+herdr integration install claude
 herdr --version
 herdr-declare --version
 "#;
@@ -283,6 +284,7 @@ if [ -d "$d/.git" ]; then git -C "$d" pull --ff-only; else git clone "$1" "$d"; 
 mkdir -p "$HOME/.local/bin"
 ln -sf "$d/target/release/herdr-declare" "$HOME/.local/bin/herdr-declare"
 grep -qF '.local/bin' "$HOME/.zprofile" 2>/dev/null || printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.zprofile"
+herdr integration install claude
 herdr --version
 herdr-declare --version
 "#;
