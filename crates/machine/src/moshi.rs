@@ -55,16 +55,22 @@ impl MoshiSpec {
 /// Exit 10 prints why the stage was skipped on stdout.
 const SCRIPT: &str = r#"set -e
 umask 077
-export PATH=/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH GOPASS_NO_REMINDERS=1 HOMEBREW_NO_AUTO_UPDATE=1
+export PATH=/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH GOPASS_NO_REMINDERS=1 HOMEBREW_NO_AUTO_UPDATE=1
 H="$HOME/.herdr-vm"
 secret="$1"; hooks="$2"; hostaccess="$3"; name="$4"; fallback="$5"
 command -v moshi-hook >/dev/null || { echo "moshi-hook is not installed in the guest" >&2; exit 4; }
 command -v mosh-server >/dev/null || { echo "mosh-server is not installed in the guest" >&2; exit 4; }
 
-# mosh starts `mosh-server` over a non-interactive ssh command: zsh reads ~/.zshenv for those, so brew's bin goes there
-bin="$(brew --prefix 2>/dev/null || echo /opt/homebrew)/bin"
-grep -qF "$bin" "$HOME/.zshenv" 2>/dev/null || printf '%s\n' "export PATH=\"$bin:\$PATH\"" >> "$HOME/.zshenv"
-echo "path: $bin on the PATH of non-interactive ssh (mosh-server)"
+# mosh starts `mosh-server` over a non-interactive ssh command: zsh reads ~/.zshenv for those, so brew's bin goes
+# there. On Linux mosh comes from apt (/usr/bin), already on that PATH.
+if [ "$(uname)" = Darwin ]; then
+  bin="$(brew --prefix 2>/dev/null || echo /opt/homebrew)/bin"
+  grep -qF "$bin" "$HOME/.zshenv" 2>/dev/null || printf '%s\n' "export PATH=\"$bin:\$PATH\"" >> "$HOME/.zshenv"
+  echo "path: $bin on the PATH of non-interactive ssh (mosh-server)"
+else
+  # brew services drives systemd --user, which needs the user's runtime dir (linger keeps it up)
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+fi
 
 fw=/usr/libexec/ApplicationFirewall/socketfilterfw
 if "$fw" --getglobalstate 2>/dev/null | grep -qi 'enabled'; then
@@ -114,7 +120,7 @@ fi
 if [ "$hostaccess" = 1 ]; then
   if moshi-hook host list </dev/null 2>&1 | grep -qi 'no host pairings'; then
     # advertise the LAN address (reachable over a VPN too, where .local names usually are not)
-    h="$(ipconfig getifaddr en0 2>/dev/null || true)"
+    h="$(ipconfig getifaddr en0 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || true)"
     [ -n "$h" ] || { h="$(scutil --get LocalHostName 2>/dev/null || true)"; [ -n "$h" ] && h="$h.local"; }
     [ -n "$h" ] || h="$fallback"
     # `host setup` prints the pending link, then blocks until the phone claims it (or it expires). Run it
@@ -174,14 +180,14 @@ fn now_unix() -> i64 {
 
 /// Does the guest list a claimed host pairing? (`moshi-hook host list` says "No host pairings." until then.)
 fn claimed(d: &dyn Driver, vm: &str) -> bool {
-    let argv: Vec<String> = ["/bin/bash", "-c", "export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; moshi-hook host list </dev/null 2>&1", "hd-guest"].map(String::from).to_vec();
+    let argv: Vec<String> = ["/bin/bash", "-c", "export PATH=/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:$PATH; moshi-hook host list </dev/null 2>&1", "hd-guest"].map(String::from).to_vec();
     d.exec(vm, &argv, None, Duration::from_secs(60)).is_ok_and(|o| o.ok() && !o.out_str().to_lowercase().contains("no host pairings"))
 }
 
 /// Hand the one-time link to the phone two ways: a Moshi inbox notification from the guest (best effort), and a
 /// QR code image opened on the Mac. Then wait for the claim until the link expires. The link is never printed.
 fn deliver_and_wait(d: &dyn Driver, vm: &str, link: &str, expires_at: Option<&str>, deliver: &[String], lines: &mut Vec<String>) -> Result<bool> {
-    let notify = ["/bin/bash", "-c", "export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; moshi-hook notify --strict --source herdr-declare --title 'Pair this host' ", "hd-guest"].map(String::from).to_vec();
+    let notify = ["/bin/bash", "-c", "export PATH=/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:$PATH; moshi-hook notify --strict --source herdr-declare --title 'Pair this host' ", "hd-guest"].map(String::from).to_vec();
     match d.exec(vm, &notify, Some(link.as_bytes()), Duration::from_secs(90)) {
         Ok(o) if o.ok() => lines.push("host access: link sent to the Moshi inbox".into()),
         _ => lines.push("host access: Moshi inbox notification did not go through".into()),

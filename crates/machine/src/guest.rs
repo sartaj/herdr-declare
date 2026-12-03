@@ -568,6 +568,27 @@ pub fn merge_claude_json(existing: &str, trusted: &[String]) -> Result<String> {
     serde_json::to_string_pretty(&v).map(|s| s + "\n").map_err(|e| Error::msg(e.to_string()))
 }
 
+/// Marks the guest as a declared machine (`~/.herdr-vm/machine` holds its name): the guest's own herdr-declare reads
+/// it to allow `bypassPermissions` there (the VM is the sandbox). Claude's one-time bypass confirmation is
+/// pre-accepted in ~/.claude/settings.json for the same reason. `$1` is the machine name.
+const GUEST_MARK: &str = r#"set -e
+mkdir -p "$HOME/.herdr-vm" "$HOME/.claude"
+printf '%s\n' "$1" > "$HOME/.herdr-vm/machine"
+f="$HOME/.claude/settings.json"
+python3 - "$f" <<'PY'
+import json, os, sys
+f = sys.argv[1]
+try:
+    d = json.load(open(f))
+except (OSError, ValueError):
+    d = {} if not os.path.exists(f) else None
+if isinstance(d, dict) and d.get("skipDangerousModePermissionPrompt") is not True:
+    d["skipDangerousModePermissionPrompt"] = True
+    open(f + ".new", "w").write(json.dumps(d, indent=2) + "\n")
+    os.replace(f + ".new", f)
+PY
+"#;
+
 fn claude_preseed(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
     let root = if spec.linux { LINUX_SHARE_ROOT } else { SHARE_ROOT };
     let mut args: Vec<&str> = vec![root];
@@ -578,7 +599,11 @@ fn claude_preseed(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<Stri
     let merged = merge_claude_json(&cur.out_str(), &trusted)?;
     let w = "set -e\numask 077\ncat > \"$HOME/.claude.json.new\"\nmv \"$HOME/.claude.json.new\" \"$HOME/.claude.json\"\n";
     guest_check(guest_sh(d, vm, w, &[], Some(merged.as_bytes()))?, "guest write ~/.claude.json")?;
-    Ok(vec![format!("~/.claude.json: onboarding done, {} dirs trusted", trusted.len())])
+    guest_check(guest_sh(d, vm, GUEST_MARK, &[vm], None)?, "guest mark")?;
+    Ok(vec![
+        format!("~/.claude.json: onboarding done, {} dirs trusted", trusted.len()),
+        "~/.herdr-vm/machine written; bypassPermissions needs no confirm dialog here".into(),
+    ])
 }
 
 /// The standard macOS /etc/kcpassword obfuscation of an auto-login password: the bytes, a terminating zero,

@@ -348,7 +348,7 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
         }
     }
     if linux {
-        for k in ["ui", "moshi"] {
+        for k in ["ui"] {
             if m.contains_key(&Key::s(k)) {
                 e.push(format!("{wh}: {k} is macOS only, it cannot be used with os: linux"));
             }
@@ -547,7 +547,7 @@ pub fn vm_errors(doc: &Node, agents: &Map_) -> Vec<String> {
                 }
             }
         }
-        if mach.is_none() && effective_mode(doc, sm).as_deref() == Some("bypassPermissions") {
+        if mach.is_none() && !in_declared_guest() && effective_mode(doc, sm).as_deref() == Some("bypassPermissions") {
             e.push(format!("agent {nm}: permission_mode bypassPermissions is only allowed on agents with a machine (the VM is the sandbox)"));
         }
         // an agent and its manager live in the same herdr: both on one machine, or both on the host
@@ -562,4 +562,10 @@ pub fn vm_errors(doc: &Node, agents: &Map_) -> Vec<String> {
         }
     }
     e
+}
+
+/// True inside a declared machine: its `guest.claude_preseed` stage writes `~/.herdr-vm/machine`. There the whole
+/// guest is the sandbox, so its own manifest may run agents with `bypassPermissions`.
+fn in_declared_guest() -> bool {
+    std::env::var_os("HOME").is_some_and(|h| std::path::Path::new(&h).join(".herdr-vm/machine").is_file())
 }

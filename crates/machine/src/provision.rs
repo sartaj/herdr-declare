@@ -110,6 +110,9 @@ fn linux_apt(s: &ProvisionSpec, need_brew: bool) -> Vec<String> {
     if s.secrets {
         add("age");
     }
+    if s.moshi {
+        add("mosh");
+    }
     for p in &s.apt {
         add(p);
     }
@@ -119,7 +122,7 @@ fn linux_apt(s: &ProvisionSpec, need_brew: bool) -> Vec<String> {
 /// Linux order: apt, Homebrew (when anything needs it), brew, npm, gopass, Claude Code, herdr, run commands.
 fn linux_steps(s: &ProvisionSpec) -> Vec<Step> {
     let mut v = Vec::new();
-    let need_brew = s.homebrew || s.herdr || !s.brew.is_empty() || !s.npm.is_empty();
+    let need_brew = s.homebrew || s.herdr || s.moshi || !s.brew.is_empty() || !s.npm.is_empty();
     let apt = linux_apt(s, need_brew);
     if !apt.is_empty() {
         v.push(Step { id: "apt:update".into(), label: "apt-get update".into() });
@@ -133,6 +136,10 @@ fn linux_steps(s: &ProvisionSpec) -> Vec<Step> {
     let mut brew: Vec<String> = s.brew.clone();
     if !s.npm.is_empty() && !brew.iter().any(|b| b == "node") {
         brew.insert(0, "node".into());
+    }
+    // mosh comes from apt on Linux; moshi-hook only from its tap
+    if s.moshi && !brew.iter().any(|b| b == crate::moshi::FORMULA) {
+        brew.push(crate::moshi::FORMULA.into());
     }
     for p in brew {
         v.push(Step { id: format!("brew:{p}"), label: format!("brew install {p}") });
