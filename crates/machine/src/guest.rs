@@ -192,6 +192,12 @@ n="$1"
 if [ "$(hostnamectl --static 2>/dev/null || hostname)" = "$n" ]; then echo "hostname already $n"; else sudo -n hostnamectl set-hostname "$n"; echo "hostname set to $n"; fi
 if grep -q '^127\.0\.1\.1' /etc/hosts; then sudo -n sed -i "s/^127\.0\.1\.1.*/127.0.1.1 $n/" /etc/hosts; else printf '127.0.1.1 %s\n' "$n" | sudo -n tee -a /etc/hosts >/dev/null; fi
 if [ -d /etc/cloud/cloud.cfg.d ]; then printf 'preserve_hostname: true\n' | sudo -n tee /etc/cloud/cloud.cfg.d/99-herdr-declare-hostname.cfg >/dev/null; fi
+# The first DHCP lease went out under the image's name; a renew keeps it, a reconfigure sends the new one, so the
+# router's DNS (often <host>.internal or .lan) learns this name.
+i=$(ip -o -4 route show default 2>/dev/null | awk '{print $5; exit}')
+if [ -n "$i" ] && command -v networkctl >/dev/null && ! grep -qs "^HOSTNAME=$n\$" /run/systemd/netif/leases/*; then
+  sudo -n networkctl reconfigure "$i" && echo "dhcp: lease re-requested as $n"
+fi
 "#;
 
 /// Guest (Linux): the virtiofs automount at /mnt/shared, and a bind mount of /mnt/shared/<name> on /mnt/<name> for
