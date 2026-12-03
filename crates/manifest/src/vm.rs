@@ -11,9 +11,10 @@ use crate::raw::loop_name_re;
 type Map_ = IndexMap<Key, Node>;
 
 pub const VM_DRIVERS: [&str; 1] = ["tart"];
-pub const VM_KEYS: [&str; 16] =
-    ["driver", "image", "cpu", "memory", "disk", "display", "network", "vnc_port", "dirs", "provision", "secrets", "android", "moshi", "guest", "ui", "ssh_user"];
-const PROVISION_KEYS: [&str; 6] = ["brew", "npm", "run", "herdr", "casks", "homebrew"];
+pub const VM_KEYS: [&str; 17] =
+    ["driver", "os", "image", "cpu", "memory", "disk", "display", "network", "vnc_port", "dirs", "provision", "secrets", "android", "moshi", "guest", "ui", "ssh_user"];
+const PROVISION_KEYS: [&str; 7] = ["brew", "npm", "run", "herdr", "casks", "homebrew", "apt"];
+const OSES: [&str; 2] = ["macos", "linux"];
 const GUEST_KEYS: [&str; 10] =
     ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot", "tcc", "browser", "auto_login"];
 const BROWSER_KEYS: [&str; 4] = ["app", "profile", "cdp_port", "logins"];
@@ -56,6 +57,10 @@ fn cask_re() -> &'static Regex {
 fn tcc_client_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"^([A-Za-z0-9][A-Za-z0-9._-]*|/[A-Za-z0-9._/@+-]+)$").unwrap())
+}
+fn apt_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9+.-]*$").unwrap())
 }
 fn prefix_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -227,7 +232,7 @@ fn browser_errors(wg: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String
     }
 }
 
-fn guest_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>) {
+fn guest_errors(wh: &str, n: &Node, secrets: Option<&Node>, linux: bool, e: &mut Vec<String>) {
     let has_secrets = secrets.is_some_and(|s| s.is_map());
     let Some(m) = n.as_map() else {
         e.push(format!("{wh}: guest must be a map"));
@@ -235,6 +240,13 @@ fn guest_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>)
     };
     let wg = format!("{wh}: guest");
     e.extend(unknown(&wg, m, &GUEST_KEYS));
+    if linux {
+        for k in ["admin_password", "auto_login", "screensharing", "tcc", "browser"] {
+            if m.contains_key(&Key::s(k)) {
+                e.push(format!("{wg} {k} is macOS only, it cannot be used with os: linux"));
+            }
+        }
+    }
     if let Some(h) = m.get(&Key::s("hostname")) {
         if !h.as_str().is_some_and(|t| hostname_re().is_match(t)) {
             e.push(format!("{wg} hostname must be letters, digits and dashes (at most 63, not starting with a dash)"));
@@ -329,6 +341,22 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
         return;
     };
     e.extend(unknown(&wh, m, &VM_KEYS));
+    let linux = is_linux(m);
+    if let Some(o) = m.get(&Key::s("os")) {
+        if !o.as_str().is_some_and(|o| OSES.contains(&o)) {
+            e.push(format!("{wh}: os must be one of {}, got {}", OSES.join(", "), o.repr()));
+        }
+    }
+    if linux {
+        for k in ["ui", "moshi"] {
+            if m.contains_key(&Key::s(k)) {
+                e.push(format!("{wh}: {k} is macOS only, it cannot be used with os: linux"));
+            }
+        }
+        if m.get(&Key::s("display")).and_then(|d| d.as_str()).is_some_and(|d| d != "none") {
+            e.push(format!("{wh}: display must be none with os: linux (vnc and vnc-hypervisor are macOS only for now)"));
+        }
+    }
     if let Some(d) = m.get(&Key::s("driver")) {
         if !d.as_str().is_some_and(|d| VM_DRIVERS.contains(&d)) {
             e.push(format!("{wh}: unknown driver {} (known: {})", d.repr(), VM_DRIVERS.join(", ")));
@@ -391,7 +419,7 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
             None => e.push(format!("{wh}: provision must be a map")),
             Some(pm) => {
                 e.extend(unknown(&format!("{wh}: provision"), pm, &PROVISION_KEYS));
-                for k in ["brew", "npm", "run", "casks"] {
+                for k in ["brew", "npm", "run", "casks", "apt"] {
                     if let Some(n) = pm.get(&Key::s(k)) {
                         str_list(&wh, &format!("provision {k}"), n, e);
                     }
@@ -402,6 +430,19 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
                             e.push(format!("{wh}: provision cask {} must be a cask name like google-chrome", c.repr()));
                         }
                     }
+                }
+                if let Some(a) = pm.get(&Key::s("apt")) {
+                    if !linux {
+                        e.push(format!("{wh}: provision apt needs os: linux"));
+                    }
+                    for x in a.as_seq().into_iter().flatten() {
+                        if !x.as_str().is_some_and(|t| apt_re().is_match(t)) {
+                            e.push(format!("{wh}: provision apt package {} must be a Debian package name like jq", x.repr()));
+                        }
+                    }
+                }
+                if linux && pm.contains_key(&Key::s("casks")) {
+                    e.push(format!("{wh}: provision casks are macOS only, it cannot be used with os: linux"));
                 }
                 if pm.get(&Key::s("homebrew")).is_some_and(|h| h.as_bool().is_none()) {
                     e.push(format!("{wh}: provision homebrew must be true or false"));
@@ -421,7 +462,7 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
         moshi_errors(&wh, mo, m.get(&Key::s("secrets")), e);
     }
     if let Some(g) = m.get(&Key::s("guest")) {
-        guest_errors(&wh, g, m.get(&Key::s("secrets")), e);
+        guest_errors(&wh, g, m.get(&Key::s("secrets")), linux, e);
     }
     if let Some(u) = m.get(&Key::s("ssh_user")) {
         if !u.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 96 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '@')) {
@@ -451,6 +492,10 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
     }
 }
 
+fn is_linux(m: &Map_) -> bool {
+    m.get(&Key::s("os")).and_then(|o| o.as_str()) == Some("linux")
+}
+
 /// Errors in `machines:` and in each agent's `machine:`; empty when neither is used.
 pub fn vm_errors(doc: &Node, agents: &Map_) -> Vec<String> {
     let mut e = Vec::new();
@@ -472,11 +517,11 @@ pub fn vm_errors(doc: &Node, agents: &Map_) -> Vec<String> {
                         }
                     }
                 }
-                // every driver today is macOS; the cap counts them all
-                if mm.len() > MAX_MACOS_VMS {
+                // Apple's cap is on macOS guests only; Linux guests are not counted
+                let macos = mm.values().filter(|s| !s.as_map().is_some_and(is_linux)).count();
+                if macos > MAX_MACOS_VMS {
                     e.push(format!(
-                        "machines: {} macOS machines declared, at most {MAX_MACOS_VMS} are allowed per Mac (Apple license)",
-                        mm.len()
+                        "machines: {macos} macOS machines declared, at most {MAX_MACOS_VMS} are allowed per Mac (Apple license)"
                     ));
                 }
             }

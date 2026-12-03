@@ -153,6 +153,8 @@ struct Provision {
     casks: Option<Vec<String>>,
     /// Install Homebrew (non-interactive; needs passwordless sudo) before the other steps, for a VM from a bare install.
     homebrew: Option<bool>,
+    /// Debian packages for `os: linux`: `apt-get update`, then `apt-get install -y` (passwordless sudo).
+    apt: Option<Vec<String>>,
 }
 
 #[derive(JsonSchema, Deserialize)]
@@ -265,6 +267,8 @@ struct MoshiDecl {
 struct MachineDecl {
     /// `tart`. At most 2 macOS machines per Mac.
     driver: Option<String>,
+    /// `macos` (default) or `linux`. A Linux guest (for example `ghcr.io/cirruslabs/ubuntu:24.04`) is not counted in the two-macOS-VM cap and refuses macOS-only keys.
+    os: Option<String>,
     image: String,
     cpu: Option<u32>,
     /// `24G` or `8192M`.
@@ -279,7 +283,7 @@ struct MachineDecl {
     /// Fixed host port (1024-65535, unique across machines) that `machine vnc-proxy` forwards to the live hypervisor VNC port. Needs `display: vnc-hypervisor`.
     #[schemars(range(min = 1024, max = 65535))]
     vnc_port: Option<u16>,
-    /// share name -> host path, mounted at /Volumes/My Shared Files/<name>.
+    /// share name -> host path, mounted at /Volumes/My Shared Files/<name> (macOS) or /mnt/<name> (Linux).
     dirs: Option<Map<String>>,
     provision: Option<Provision>,
     secrets: Option<VmSecretsDecl>,

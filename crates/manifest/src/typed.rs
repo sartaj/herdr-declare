@@ -110,6 +110,8 @@ pub struct VmProvision {
     pub casks: Vec<String>,
     /// Install Homebrew first (a bare install has none), before the brew, cask and npm steps.
     pub homebrew: bool,
+    /// Debian packages (`os: linux` only), installed with `apt-get install`.
+    pub apt: Vec<String>,
 }
 
 /// One `guest.tcc` entry: privacy grants for a client (bundle id or absolute path).
@@ -183,6 +185,8 @@ pub struct VmMoshi {
 pub struct VmDecl {
     pub name: String,
     pub driver: String,
+    /// `macos` (default) or `linux`.
+    pub os: String,
     pub image: String,
     pub cpu: Option<u32>,
     pub memory_mb: Option<u64>,
@@ -204,6 +208,21 @@ pub struct VmDecl {
     /// Account to run guest commands as over ssh (key from the Mac) while `tart exec` has no guest agent.
     pub ssh_user: Option<String>,
     pub android_host_emulator: bool,
+}
+
+impl VmDecl {
+    pub fn is_linux(&self) -> bool {
+        self.os == "linux"
+    }
+
+    /// The `guest:` block, or on a Linux machine with shared dirs an empty one: the dirs still need mounting.
+    pub fn effective_guest(&self) -> Option<VmGuest> {
+        match &self.guest {
+            Some(g) => Some(g.clone()),
+            None if self.is_linux() && !self.dirs.is_empty() => Some(VmGuest::default()),
+            None => None,
+        }
+    }
 }
 
 /// `24G` / `8192M` in MB.
@@ -388,6 +407,7 @@ impl Manifest {
                 let p = s.get("provision");
                 VmDecl {
                     driver: opt_str(s.get("driver")).unwrap_or_else(|| "tart".into()),
+                    os: opt_str(s.get("os")).unwrap_or_else(|| "macos".into()),
                     image: opt_str(s.get("image")).unwrap_or_default(),
                     cpu: s.get("cpu").and_then(|c| c.as_i64()).map(|c| c as u32),
                     memory_mb: opt_str(s.get("memory")).and_then(|m| size_mb(&m)),
@@ -403,6 +423,7 @@ impl Manifest {
                         herdr: p.and_then(|p| p.get("herdr")).and_then(|b| b.as_bool()).unwrap_or(false),
                         casks: strs(p.and_then(|p| p.get("casks"))),
                         homebrew: p.and_then(|p| p.get("homebrew")).and_then(|b| b.as_bool()).unwrap_or(false),
+                        apt: strs(p.and_then(|p| p.get("apt"))),
                     },
                     secrets: s.get("secrets").filter(|x| x.is_map()).map(|x| VmSecrets {
                         provider: opt_str(x.get("provider")).unwrap_or_else(|| "gopass".into()),
