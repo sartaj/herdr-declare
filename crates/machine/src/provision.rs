@@ -179,7 +179,7 @@ fn bash(script: &str, args: &[&str]) -> Vec<String> {
     a
 }
 
-const APT_UPDATE_SCRIPT: &str = "sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update -q\n";
+const APT_UPDATE_SCRIPT: &str = "sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update -q\n";
 
 /// `$1` is a Debian package. `gh` is in Ubuntu 24.04's universe; when a release has no candidate for it, GitHub's
 /// own apt repository goes in first.
@@ -190,9 +190,9 @@ if [ "$1" = gh ] && ! apt-cache policy gh 2>/dev/null | grep -q 'Candidate: [0-9
   curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo -n tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
   sudo -n chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo -n tee /etc/apt/sources.list.d/github-cli.list >/dev/null
-  sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update -q
+  sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update -q
 fi
-sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$1"
+sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q "$1"
 "#;
 
 const HOMEBREW_LINUX_SCRIPT: &str = r#"set -e
@@ -213,7 +213,7 @@ url="$(curl -fsSL https://api.github.com/repos/gopasspw/gopass/releases/latest |
 [ -n "$url" ] || { echo "no gopass .deb for $arch in the latest release" >&2; exit 1; }
 tmp="$(mktemp -d)"; chmod 755 "$tmp"; trap 'rm -rf "$tmp"' EXIT
 curl -fsSL -o "$tmp/gopass.deb" "$url"
-sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$tmp/gopass.deb"
+sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q "$tmp/gopass.deb"
 gopass --version | head -n 1
 "#;
 
