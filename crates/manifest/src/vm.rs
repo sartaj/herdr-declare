@@ -407,6 +407,9 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
                     if !k.as_str().is_some_and(|s| loop_name_re().is_match(s)) {
                         e.push(format!("{wh}: dirs name {} must be letters, digits, . _ -", k.repr()));
                     }
+                    if linux && !k.as_str().is_some_and(|s| secret_name_re().is_match(s) && s != "shared") {
+                        e.push(format!("{wh}: dirs name {} on a Linux guest is a path under /mnt: letters, digits, . _ -, starting with a letter or digit, and not shared", k.repr()));
+                    }
                     if !matches!(&v.kind, NodeKind::Str(s) if !s.trim().is_empty() && !s.contains(':')) {
                         e.push(format!("{wh}: dirs {} must be a host path (no colons)", k.py_str()));
                     }

@@ -116,7 +116,7 @@ fn ctx(name: &str) -> Result<Ctx, String> {
     let decl = load_decls()?.into_iter().find(|m| m.name == name).ok_or_else(|| format!("no machine {name} declared in the manifest"))?;
     let state_path = state_path();
     let dir = state_path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let drv = hmc::Tart::new(&dir).with_ssh_user(decl.ssh_user.clone());
+    let drv = hmc::Tart::new(&dir).with_ssh_user(decl.ssh_user.clone()).with_linux(decl.is_linux());
     Ok(Ctx { drv, decl, state_path })
 }
 
@@ -140,7 +140,7 @@ fn moshi_spec(m: &hm::VmDecl) -> Option<hmc::moshi::MoshiSpec> {
 }
 
 fn guest_spec(m: &hm::VmDecl) -> Option<hmc::guest::GuestSpec> {
-    let g = m.guest.as_ref()?;
+    let g = m.effective_guest()?;
     Some(hmc::guest::GuestSpec {
         machine: m.name.clone(),
         prefix: m.secrets.as_ref().map(|s| s.prefix.clone()),
@@ -155,6 +155,7 @@ fn guest_spec(m: &hm::VmDecl) -> Option<hmc::guest::GuestSpec> {
         browser: g.browser.as_ref().map(|b| hmc::guest::BrowserSpec { app: b.app.clone(), profile: b.profile.clone(), cdp_port: b.cdp_port, logins: b.logins.clone() }),
         tcc: g.tcc.iter().map(|t| (t.client.clone(), t.services.clone(), t.target.clone())).collect(),
         dirs: m.dirs.keys().cloned().collect(),
+        linux: m.is_linux(),
     })
 }
 
@@ -168,6 +169,10 @@ fn pspec(m: &hm::VmDecl) -> hmc::provision::ProvisionSpec {
         homebrew: m.provision.homebrew,
         secrets: m.secrets.is_some(),
         moshi: m.moshi.is_some(),
+        linux: m.is_linux(),
+        apt: m.provision.apt.clone(),
+        // Claude Code comes with the herdr stack, or when the guest is pre-seeded for it
+        claude: m.is_linux() && (m.provision.herdr || m.guest.as_ref().is_some_and(|g| g.claude_preseed)),
     }
 }
 
@@ -220,8 +225,10 @@ fn boot(c: &Ctx, wait: bool) -> Result<(), String> {
     if list.iter().any(|v| v.name == c.decl.name && v.running) {
         return Ok(());
     }
-    let others = list.iter().filter(|v| v.running && v.name != c.decl.name).count();
-    if others >= hm::MAX_MACOS_VMS {
+    // Apple's cap is on macOS guests: a Linux machine is not limited, and declared Linux machines are not counted
+    let linux_names: Vec<String> = load_decls()?.into_iter().filter(|d| d.is_linux()).map(|d| d.name).collect();
+    let others = list.iter().filter(|v| v.running && v.name != c.decl.name && !linux_names.contains(&v.name)).count();
+    if !c.decl.is_linux() && others >= hm::MAX_MACOS_VMS {
         return Err(format!("{others} macOS VMs are already running (the limit is {})", hm::MAX_MACOS_VMS));
     }
     let dirs: Vec<(String, PathBuf)> = c.decl.dirs.iter().map(|(n, p)| (n.clone(), hmc::expand_home(p))).collect();
@@ -636,6 +643,9 @@ pub fn machine(kind: MachineKind) -> ExitCode {
         }
         MachineKind::Screenshot { name, out } => {
             let c = ctx(&name)?;
+            if c.decl.is_linux() && c.decl.display == "none" {
+                return Err(format!("machine {name} is a Linux guest with display: none, there is no screen to capture"));
+            }
             let png = c.drv.screenshot(&name).map_err(|e| e.to_string())?;
             match out {
                 Some(p) => {
