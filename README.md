@@ -108,7 +108,7 @@ herdr-declare queue tui
 
 ## Machines
 
-`machines:` declares Tart macOS VMs (at most two per Mac). `herdr-declare machine up <name>` creates, boots, provisions and configures one; `plan` and `apply` do the same from the manifest. Everything below is optional.
+`machines:` declares Tart VMs (macOS by default, or Linux with `os: linux`; at most two macOS VMs per Mac). `herdr-declare machine up <name>` creates, boots, provisions and configures one; `plan` and `apply` do the same from the manifest. Everything below is optional.
 
 ```yaml
 machines:
@@ -155,6 +155,44 @@ Each key is an idempotent stage that runs after provision and secrets, in this f
 | `browser` | Chrome as a LaunchAgent (`--user-data-dir`, `--remote-debugging-port`, restarted after a crash) and Playwright MCP registered with `claude mcp add -s user playwright -- npx -y @playwright/mcp@latest --cdp-endpoint http://127.0.0.1:<port>`. A Chrome already answering on the port is left alone. |
 | `browser.logins` | Signs a Google account into that Chrome over the debugging port. The secrets are read inside the guest from its own gopass (never argv, never printed; only URL paths are shown). Skipped when `myaccount.google.com` already loads signed in. On a `/challenge/` page it prints "approve the sign-in on your phone" and waits up to 3 minutes; if that passes, the stage stays pending for the next run. |
 | `admin_password: rotate` | Needs `secrets`. A random 24 character password is made on the Mac and stored (stdin, never argv) at `<prefix>/admin-password`; the guest takes it through `sysadminctl` on a pty (the plain form fails without a secure token while still exiting 0), the result is verified by authenticating with it, then `/etc/kcpassword` is rewritten (XOR with the standard key) and `autoLoginUser` set so auto-login survives a reboot. The current password is the one already in gopass, else the image default. Done once, then recorded. The login keychain is not updated by a reset. |
+
+### Linux guests
+
+`os: linux` (default `macos`, so existing manifests are unchanged) brings a machine up from a Linux image such as `ghcr.io/cirruslabs/ubuntu:24.04` (ARM Ubuntu, login `admin`/`admin`, passwordless sudo). Linux machines are not counted in the two-macOS-VM cap.
+
+```yaml
+machines:
+  govbot:
+    driver: tart
+    image: ghcr.io/cirruslabs/ubuntu:24.04
+    os: linux
+    cpu: 4
+    memory: 8G
+    disk: 40G
+    display: none
+    network: bridged:en0
+    dirs: { work: ~/Git/vm-work/govbot }   # in the guest: /mnt/work
+    provision:
+      apt: [git, gh, jq, tmux]
+      herdr: true
+    secrets:
+      provider: gopass
+      prefix: herdr-vm/govbot
+      names: [claude-token, github-token]
+      env_vars: { CLAUDE_CODE_OAUTH_TOKEN: claude-token, GH_TOKEN: github-token }
+    guest:
+      hostname: govbot
+      ssh: key_only
+      herdr_at_boot: true
+      claude_preseed: true
+```
+
+- **Control path.** The Cirrus Linux images install `tart-guest-agent`, so `tart exec` works as on macOS, and so do `machine exec`, `machine ssh` (a login bash) and the secrets sync. `ssh_user` still works as a fallback when the agent is missing, but it needs the Mac's public key already in the guest's `authorized_keys`.
+- **provision.** `apt` runs `sudo -n apt-get update`, then `sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y <pkg>` for each package. `gh` is in Ubuntu 24.04's own archive; if a release has no candidate for it, GitHub's apt repository is added first. `herdr: true` installs Homebrew for Linux (under `/home/linuxbrew`, with its build prerequisites from apt), `brew install herdr`, Rust from brew, and then clones and builds herdr-declare inside the guest, as on macOS (no cross-compiled binary is shipped from the Mac). It also installs Claude Code with the native installer (`curl -fsSL https://claude.ai/install.sh | bash`), as does `guest.claude_preseed`. `brew`, `npm`, `homebrew` and `run` work as on macOS (`run` commands go through a login bash). With `secrets`, `age` comes from apt and gopass from its latest release `.deb`.
+- **Shared dirs.** Each `dirs` entry `<name>` is mounted at `/mnt/<name>`: a `guest` stage (`shares`, which runs even without a `guest:` block) adds the virtiofs automount (`com.apple.virtio-fs.automount`, at `/mnt/shared`) and a bind mount per dir to `/etc/fstab` (`nofail`), so it survives reboots. A dir cannot be called `shared`. `claude_preseed` trusts `/mnt/<name>` and the git repos one level below it.
+- **guest.** `hostname` uses `hostnamectl set-hostname` (and tells cloud-init to keep it). `ssh: key_only` installs the key and the same `100-herdr-declare.conf` drop-in (it sorts before cloud-init's `50-cloud-init.conf`, and the first value wins), vetted by `sshd -t`, then reloads `ssh`. `herdr_at_boot` writes a systemd user unit (`~/.config/systemd/user/herdr.service`) that starts herdr in a detached tmux session, and turns on linger so it starts at boot without a login; list `tmux` under `provision.apt`.
+- **Secrets.** The same flow as on macOS (a gopass sub-store per machine, the guest's own age key, an age-encrypted tar, `~/.herdr-vm/env` at mode 0600); on Linux the env file is sourced from `~/.profile`.
+- **Refused on Linux** (with a message from `validate`): `provision.casks`, `ui`, `moshi`, `display: vnc` and `vnc-hypervisor` (and so `vnc_port`), `guest.auto_login`, `guest.screensharing`, `guest.tcc`, `guest.browser` and `guest.admin_password`. `provision.apt` is refused on macOS. `machine screenshot` says so when there is no display.
 
 ### Moshi host access
 
