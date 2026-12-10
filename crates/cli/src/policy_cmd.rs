@@ -16,6 +16,24 @@ pub fn hook(kind: hp::HookKind, agent: &str) -> ExitCode {
 /// Runs before clap. Every hook invocation is parsed by hand and exits 0 with no output on any argument
 /// error (a clap usage error is exit 2, which blocks a PreToolUse call). `policy hook-test <kind> --agent N`
 /// is the scratch-harness entry: the only way to run a hook that honours the environment overrides.
+/// `hook inbox --root <abs repo> [--agent <name>]`: anything malformed exits 0 (an exit 2 would wake the agent).
+fn inbox_hook(rest: &[String]) -> ExitCode {
+    let (mut agent, mut root) = (None, None);
+    let mut it = rest.iter();
+    while let Some(x) = it.next() {
+        match x.as_str() {
+            "--agent" => agent = it.next().cloned(),
+            "--root" => root = it.next().map(PathBuf::from),
+            _ => {}
+        }
+    }
+    match root {
+        Some(r) if r.is_absolute() && hm::manifest_path(&r).is_file() => hm::set_root(r),
+        _ => return ExitCode::SUCCESS,
+    }
+    crate::inbox_cmd::hook(agent.filter(|a| !a.is_empty()))
+}
+
 pub fn hook_precheck() -> Option<ExitCode> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (rest, mut run) = match a.first().map(String::as_str) {
@@ -23,6 +41,9 @@ pub fn hook_precheck() -> Option<ExitCode> {
         Some("policy") if a.get(1).map(String::as_str) == Some("hook-test") => (&a[2..], hp::RunMode::Trusted),
         _ => return None,
     };
+    if run == hp::RunMode::Hook && matches!(rest.first().map(String::as_str), Some("inbox" | "mail")) {
+        return Some(inbox_hook(&rest[1..]));
+    }
     let kind = match rest.first().map(String::as_str) {
         Some("permission") => hp::HookKind::Permission,
         Some("ask") => hp::HookKind::Ask,

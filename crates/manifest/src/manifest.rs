@@ -16,10 +16,10 @@ use crate::raw::{
 pub const DECLARED_DIR: &str = ".herdr-declared";
 const MANIFEST_VERSION: i64 = 1;
 
-const MANIFEST_TOP: [&str; 20] = [
+const MANIFEST_TOP: [&str; 22] = [
     "version", "workspace", "defaults", "agents", "skills", "loops", "schedules", "keepalive", "runtime",
     "subagents", "approval_policies", "worlds", "plugin", "keys", "jobs", "queue", "channels", "brain",
-    "plugins", "machines",
+    "plugins", "machines", "intercom", "status",
 ];
 const MANIFEST_DEFAULTS_AGENT: [&str; 3] = ["base", "lead", "state_file"];
 const MANIFEST_LOOP_KEYS: [&str; 4] = ["agent", "every", "skill", "enabled"];
@@ -96,10 +96,59 @@ fn skill_md(root: &Path, name: &str, rel: &str) -> Option<std::path::PathBuf> {
     dirs.into_iter().map(|d| d.join("SKILL.md")).find(|p| p.is_file())
 }
 
+/// A non-empty list of non-empty strings (a command and its arguments).
+fn is_cmd_list(n: &Node) -> bool {
+    n.as_seq().is_some_and(|s| !s.is_empty() && s.iter().all(|x| matches!(&x.kind, NodeKind::Str(t) if !t.is_empty())))
+}
+
+/// `status:` (one status view per repo): milestones file, daily summaries dir, output dir, url, notify command.
+fn status_errors(doc: &Node) -> Vec<String> {
+    let mut e = Vec::new();
+    let Some(m) = doc.get("status").and_then(|q| q.as_map()) else { return e };
+    e.extend(unknown("status", m, &["milestones", "daily_dir", "out", "url", "notify", "state_files"]));
+    for k in ["milestones", "daily_dir", "out", "url"] {
+        if m.get(&Key::s(k)).is_some_and(|v| !s_nonempty(Some(v))) {
+            e.push(format!("status: {k} must be a non-empty string"));
+        }
+    }
+    if m.get(&Key::s("notify")).is_some_and(|v| !is_cmd_list(v)) {
+        e.push("status: notify must be a non-empty list of strings (command and arguments), not a single string".into());
+    }
+    if let Some(sf) = m.get(&Key::s("state_files")) {
+        match sf.as_map() {
+            None => e.push("status: state_files must be a map of agent name to file path".into()),
+            Some(sm) => {
+                for (k, v) in sm {
+                    if !s_nonempty(Some(v)) {
+                        e.push(format!("status: state_files {} must be a non-empty path", k.repr()));
+                    }
+                }
+            }
+        }
+    }
+    e
+}
+
 fn queue_errors(doc: &Node) -> Vec<String> {
     let mut e = Vec::new();
     let Some(q) = doc.get("queue").and_then(|q| q.as_map()) else { return e };
-    e.extend(unknown("queue", q, &["enabled", "path", "tab", "notify"]));
+    e.extend(unknown("queue", q, &["enabled", "path", "tab", "notify", "agent", "on_push"]));
+    if let Some(c) = q.get(&Key::s("on_push")) {
+        if !is_cmd_list(c) {
+            e.push("queue: on_push must be a non-empty list of strings (command and arguments)".into());
+        }
+    }
+    if let Some(a) = q.get(&Key::s("agent")) {
+        match a.as_str() {
+            Some(name) if !name.is_empty() => {
+                let declared = doc.get("agents").and_then(|m| m.as_map()).is_some_and(|m| m.get(&Key::s(name)).is_some());
+                if !declared {
+                    e.push(format!("queue: agent {name} is not declared under agents"));
+                }
+            }
+            _ => e.push("queue: agent must be the name of a declared agent".into()),
+        }
+    }
     for k in ["enabled", "notify"] {
         if q.get(&Key::s(k)).is_some_and(|v| !is_bool(v)) {
             e.push(format!("queue: {k} must be true or false"));
@@ -119,6 +168,60 @@ fn queue_errors(doc: &Node) -> Vec<String> {
                     }
                 }
             }
+        }
+    }
+    e
+}
+
+/// `intercom:` (agent-to-agent messages): `front` and `liaison` name declared agents, `direct` is a list of sender names.
+fn intercom_errors(doc: &Node) -> Vec<String> {
+    let mut e = Vec::new();
+    let Some(m) = doc.get("intercom").and_then(|q| q.as_map()) else { return e };
+    e.extend(unknown("intercom", m, &["enabled", "path", "front", "liaison", "direct", "notify"]));
+    let declared = |name: &str| doc.get("agents").and_then(|a| a.as_map()).is_some_and(|a| a.get(&Key::s(name)).is_some());
+    for k in ["enabled", "notify"] {
+        if m.get(&Key::s(k)).is_some_and(|v| !is_bool(v)) {
+            e.push(format!("intercom: {k} must be true or false"));
+        }
+    }
+    if m.get(&Key::s("path")).is_some_and(|v| !s_nonempty(Some(v))) {
+        e.push("intercom: path must be a non-empty string".into());
+    }
+    let list = |k: &str, e: &mut Vec<String>| -> Vec<String> {
+        match m.get(&Key::s(k)) {
+            None => vec![],
+            Some(v) => match v.as_seq() {
+                Some(items) if items.iter().all(|i| s_nonempty(Some(i))) => {
+                    items.iter().filter_map(|i| i.as_str().map(String::from)).collect()
+                }
+                _ => {
+                    e.push(format!("intercom: {k} must be a list of agent names"));
+                    vec![]
+                }
+            },
+        }
+    };
+    let front = list("front", &mut e);
+    let _ = list("direct", &mut e);
+    for f in &front {
+        if !declared(f) {
+            e.push(format!("intercom: front agent {f} is not declared under agents"));
+        }
+    }
+    if let Some(l) = m.get(&Key::s("liaison")) {
+        match l.as_str() {
+            Some(name) if !name.is_empty() => {
+                if !declared(name) {
+                    e.push(format!("intercom: liaison {name} is not declared under agents"));
+                }
+                if front.iter().any(|f| f == name) {
+                    e.push(format!("intercom: liaison {name} cannot also be a front agent"));
+                }
+                if front.is_empty() {
+                    e.push("intercom: a liaison needs at least one front agent to stand in for".into());
+                }
+            }
+            _ => e.push("intercom: liaison must be the name of a declared agent".into()),
         }
     }
     e
@@ -148,7 +251,7 @@ fn new_key_errors(doc: &Node, root: &Path, agents: &Map_, skills: &Map_) -> Vec<
     let empty: Map_ = IndexMap::new();
     let subs_n = doc.get("subagents");
     let pols_n = doc.get("approval_policies");
-    for k in ["queue", "channels", "brain", "plugins"] {
+    for k in ["queue", "channels", "brain", "plugins", "intercom", "status"] {
         if let Some(v) = doc.get(k) {
             if !v.is_map() {
                 e.push(format!("{k} must be a map"));
@@ -156,6 +259,8 @@ fn new_key_errors(doc: &Node, root: &Path, agents: &Map_, skills: &Map_) -> Vec<
         }
     }
     e.extend(queue_errors(doc));
+    e.extend(intercom_errors(doc));
+    e.extend(status_errors(doc));
     let mut subs: &Map_ = &empty;
     if let Some(s) = subs_n {
         match s.as_map() {
@@ -1003,8 +1108,10 @@ pub fn validate_manifest(doc: &Node, root: &Path) -> Vec<String> {
 
 /// Does the doc carry any of the new (Phase 0) keys?
 pub fn has_new_keys(doc: &Node) -> bool {
-    const TOP: [&str; 11] =
-        ["subagents", "approval_policies", "worlds", "plugin", "keys", "jobs", "queue", "channels", "brain", "plugins", "machines"];
+    const TOP: [&str; 13] = [
+        "subagents", "approval_policies", "worlds", "plugin", "keys", "jobs", "queue", "channels", "brain", "plugins", "machines",
+        "intercom", "status",
+    ];
     TOP.iter().any(|k| doc.get(k).is_some())
         || doc.get("agents").and_then(|a| a.as_map()).is_some_and(|m| {
             m.values().any(|s| ["renamed_from", "merged_from", "subagents", "machine", "start"].iter().any(|k| s.get(k).is_some()))

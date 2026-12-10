@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+libc = { workspace = true }
 hd-manifest = { path = "../manifest" }
 hd-herdr = { path = "../herdr" }
 hd-queue = { path = "../queue" }
@@ -13,6 +14,8 @@ hd-policy = { path = "../policy" }
 hd-runner = { path = "../runner" }
 hd-machine = { path = "../machine" }
 clap = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
+chrono = { workspace = true }
 toml_edit = { workspace = true }

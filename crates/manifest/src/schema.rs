@@ -110,6 +110,24 @@ struct QueueTab {
 #[derive(JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
+struct IntercomDeclSchema {
+    /// Default true when the block exists.
+    enabled: Option<bool>,
+    /// The JSONL inbox log (default `.herdr-declared/inbox.jsonl`, or an existing `mail.jsonl` beside it; `HERDR_DECLARE_INBOX` overrides, the old `HERDR_DECLARE_MAIL` too).
+    path: Option<String>,
+    /// Agents a human types into (the chief of staff). Inbox messages are never typed into them; their hooks deliver it.
+    front: Option<Vec<String>>,
+    /// An agent that takes messages other agents address to a front agent and sends it only digests.
+    liaison: Option<String>,
+    /// Senders whose messages to a front agent skips the liaison (for example `queue`, `imessage`).
+    direct: Option<Vec<String>>,
+    /// Show a herdr notification when a message for a front agent finds no hook waiter.
+    notify: Option<bool>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 struct QueueDeclSchema {
     /// Default true when the block exists.
     enabled: Option<bool>,
@@ -119,6 +137,29 @@ struct QueueDeclSchema {
     tab: Option<QueueTab>,
     /// Show a herdr notification for a new high-priority item.
     notify: Option<bool>,
+    /// An agent (declared under `agents`) that relays items to the owner with Claude's question UI; `push` wakes it.
+    agent: Option<String>,
+    /// A command and arguments run detached once per pushed item, with the item's JSON on stdin (never in argv).
+    /// Items open when this is first set are handed off too (docs/status.md).
+    on_push: Option<Vec<String>>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct StatusDeclSchema {
+    /// Milestones file (`## M1 Name` sections with status, target, owner, next, blocked lines). Relative to the repo root.
+    milestones: Option<String>,
+    /// Directory of daily summaries; the newest `*.md` is the latest.
+    daily_dir: Option<String>,
+    /// Directory `status --write` and `status tick` write `index.html` and `status.md` into.
+    out: Option<String>,
+    /// Address of the page, added to notifications.
+    url: Option<String>,
+    /// A command and arguments run once per blocked transition, the message on stdin.
+    notify: Option<Vec<String>>,
+    /// agent name -> state file; its `## Blocked` section explains why the agent is blocked.
+    state_files: Option<Map<String>>,
 }
 
 #[derive(JsonSchema, Deserialize)]
@@ -559,6 +600,10 @@ struct ManifestSchema {
     keys: Option<Map<KeyDecl>>,
     jobs: Option<Map<JobDecl>>,
     queue: Option<QueueDeclSchema>,
+    /// Agent-to-agent inbox (docs/agent-intercom.md).
+    intercom: Option<IntercomDeclSchema>,
+    /// One status view per repo (docs/status.md).
+    status: Option<StatusDeclSchema>,
     channels: Option<Map<Value>>,
     brain: Option<Map<Value>>,
     plugins: Option<Map<Value>>,

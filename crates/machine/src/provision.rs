@@ -208,8 +208,11 @@ b=/home/linuxbrew/.linuxbrew/bin/brew
 if [ ! -x "$b" ]; then
   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 fi
-grep -qF 'brew shellenv' "$HOME/.profile" 2>/dev/null || printf '%s
-' 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"' >> "$HOME/.profile"
+# Homebrew goes AFTER the system dirs: on Linux the distro's toolchain (pkg-config, cargo, compilers) must win, or
+# builds against apt libraries (WebKitGTK and the like) cannot find them. `brew shellenv` would prepend.
+line='export PATH="$PATH:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin"   # herdr-declare: brew after system'
+sed -i '/brew shellenv/d' "$HOME/.profile" 2>/dev/null || true
+grep -qF 'herdr-declare: brew after system' "$HOME/.profile" 2>/dev/null || printf '%s\n' "$line" >> "$HOME/.profile"
 "$b" --version
 "#;
 

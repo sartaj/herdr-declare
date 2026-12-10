@@ -89,6 +89,7 @@ queue:
   path: .herdr-declared/queue.jsonl     # default; HERDR_DECLARE_QUEUE overrides it
   tab: {workspace: Ops, name: queue}    # apply creates this tab if missing and runs `queue tui` in it
   notify: true                          # herdr notification for a new high priority item
+  on_push: [./hand-off.sh]              # optional: run detached per pushed item, its JSON on stdin
 ```
 
 Add the log to `.gitignore`. Agents run in worktrees, so give them the same file: set `queue.path` to an absolute path or export `HERDR_DECLARE_QUEUE`.
@@ -104,7 +105,46 @@ herdr-declare queue tui
 - `push` prints the item id (`Q7`) and returns at once. Kinds are `decision`, `review`, `approval`, `question` and `fyi`; up to six `--option`s; `--priority` is `high` or `normal`. The asking agent is `--agent`, else `HERDR_AGENT`, else the agent in the current pane (`HERDR_PANE_ID`).
 - `queue tui` is a full-pane app: `j`/`k` move, `a` accept, `x` ignore, `1` to `6` choose an option, `r` respond (type, Enter sends), `e` edit, space and `A` for batches, `?` help, `q` quit. High priority items sort first, and it reloads when the log changes.
 - An answer is relayed to the asking agent as `[queue Q7] answer: <action>`, typed into its session through herdr, only while that agent is idle or done. Otherwise the item stays pending and is retried. The runner does this when it is up; otherwise `queue tui` does. The delivery time is appended to the log as a `relay` event, and `queue status` shows it.
+- **Relay agent instead of the TUI.** `queue.agent: <name>` names a declared agent (started with `start:` and the prompt in [docs/queue-agent.md](docs/queue-agent.md)) that brings items to the owner with Claude's question UI, so the owner answers wherever that Claude session reaches them (terminal, Remote Control, phone notifications). `push` and `ask_owner` wake it with `[queue] new Q7 ...` when it is idle. `queue answer` delivers the answer at once when the asking agent is idle; `queue relay` retries the rest (run it on a timer when no runner runs).
 - `herdr-declare mcp` has `ask_owner` (same fields as `push`, returns the id at once so the agent keeps working) and `queue_status`; see [docs/mcp.md](docs/mcp.md).
+
+- With the intercom on (below), answers go back as an inbox message from `queue` at once instead of being typed into the pane.
+
+- `on_push` and the one-page `herdr-declare status` view (milestones, who is blocked on what, what needs the owner) are described in [docs/status.md](docs/status.md).
+
+## Intercom (agent-to-agent inbox)
+
+Agents message each other through an append-only inbox log instead of typing into each other's panes, so a message
+never lands in an input box someone is typing in, and the front agent (the one the owner talks to) gets only what it
+should read. Design and rationale: [docs/agent-intercom.md](docs/agent-intercom.md).
+
+```yaml
+intercom:
+  path: .herdr-declared/inbox.jsonl   # absolute when agents run in worktrees; HERDR_DECLARE_INBOX overrides
+  front: [chief-of-staff]            # never typed into
+  liaison: liaison                   # optional: takes other agents' messages for a front agent, sends it digests
+  direct: [queue, imessage]          # senders that skip the liaison
+  notify: true
+```
+
+```
+herdr-declare inbox send --to product "the plan is in plans/android.md"
+herdr-declare inbox reply M12 "go"
+herdr-declare inbox list | thread M9 | log [--follow] | relay
+herdr-declare --root <repo> inbox install-hooks     # once per machine: Claude and Codex inbox hooks
+```
+
+The command was called `mail` before; `mail` still works as an alias (`mail inbox` is `inbox list`), an existing
+`.herdr-declared/mail.jsonl` is still read when there is no `inbox.jsonl`, and `HERDR_DECLARE_MAIL` still works.
+
+- Claude agents receive inbox messages through hooks: an `asyncRewake` waiter on `SessionStart` and `Stop` wakes the idle model
+  with the message (the input box is not touched), and `UserPromptSubmit` picks up anything left.
+- Codex agents pick up inbox messages at session start, prompt submission and before stopping a turn. Trust the hooks via `/hooks`.
+  Idle Codex front agents wait for the next turn.
+- Agents without a live waiter get it typed in only when idle, unfocused and not a front agent;
+  otherwise it waits for `inbox relay` (the runner runs it every 15 s).
+- Supervisor proposals, schedules and session loops aimed at a front agent go to the inbox too.
+- The liaison runs with [docs/liaison-agent.md](docs/liaison-agent.md) as its system prompt.
 
 ## Machines
 
@@ -150,7 +190,7 @@ Each key is an idempotent stage that runs after provision and secrets, in this f
 | `ssh: key_only` | Adds the Mac user's public key to `authorized_keys` (checked present), then writes `/etc/ssh/sshd_config.d/100-herdr-declare.conf` with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`, vetted by `sshd -t`. sshd on macOS is socket activated, so new connections pick it up and open ones are untouched. |
 | `screensharing: off` | Disables and boots out `com.apple.screensharing`. Quote it (`"off"`) or not, a bare `off` is accepted. |
 | `claude_preseed: true` | Merges `hasCompletedOnboarding`, a theme (kept if set) and `hasTrustDialogAccepted` for each shared dir and each git repo one level below it into the guest's `~/.claude.json`. `machine up` reruns it each time so repos cloned later are trusted too. It also writes `~/.herdr-vm/machine` (the machine's name) and pre-accepts Claude's bypass-permissions confirmation (`skipDangerousModePermissionPrompt`): inside a marked guest, that guest's own manifest may give agents `permission_mode: bypassPermissions` without a `machine` key, since the whole VM is the sandbox. |
-| `herdr_at_boot: true` | A LaunchAgent that runs `tmux new-session -d -s herdr herdr` at login unless herdr or that session already runs. |
+| `herdr_at_boot: true` | A LaunchAgent that runs `tmux new-session -d -s herdr herdr` at login unless herdr or that session already runs. It sets `MaterializeDatalessFiles`, so agents can open cloud-only files (Google Drive, iCloud); launchd turns that off for its jobs by default, and reads then fail with "Resource deadlock avoided". |
 | `tcc` | Grants written into the system and user `TCC.db` with sqlite3 (services: ScreenCapture, Accessibility, AppleEvents with optional `target`, default `com.apple.systemevents`, ListenEvent, PostEvent, SystemPolicyAllFiles, Camera, Microphone). Needs SIP off in the guest; with SIP on the stage prints a warning, is skipped and retried next time. |
 | `browser` | Chrome as a LaunchAgent (`--user-data-dir`, `--remote-debugging-port`, restarted after a crash) and Playwright MCP registered with `claude mcp add -s user playwright -- npx -y @playwright/mcp@latest --cdp-endpoint http://127.0.0.1:<port>`. A Chrome already answering on the port is left alone. |
 | `browser.logins` | Signs a Google account into that Chrome over the debugging port. The secrets are read inside the guest from its own gopass (never argv, never printed; only URL paths are shown). Skipped when `myaccount.google.com` already loads signed in. On a `/challenge/` page it prints "approve the sign-in on your phone" and waits up to 3 minutes; if that passes, the stage stays pending for the next run. |
@@ -192,7 +232,7 @@ machines:
 - **Shared dirs.** Each `dirs` entry `<name>` is mounted at `/mnt/<name>`: a `guest` stage (`shares`, which runs even without a `guest:` block) adds the virtiofs automount (`com.apple.virtio-fs.automount`, at `/mnt/shared`) and a bind mount per dir to `/etc/fstab` (`nofail`), so it survives reboots. A dir cannot be called `shared`. `claude_preseed` trusts `/mnt/<name>` and the git repos one level below it.
 - **guest.** `hostname` uses `hostnamectl set-hostname` (and tells cloud-init to keep it). `ssh: key_only` installs the key and the same `100-herdr-declare.conf` drop-in (it sorts before cloud-init's `50-cloud-init.conf`, and the first value wins), vetted by `sshd -t`, then reloads `ssh`. `herdr_at_boot` writes a systemd user unit (`~/.config/systemd/user/herdr.service`) that starts herdr in a detached tmux session, and turns on linger so it starts at boot without a login; list `tmux` under `provision.apt`.
 - **Secrets.** The same flow as on macOS (a gopass sub-store per machine, the guest's own age key, an age-encrypted tar, `~/.herdr-vm/env` at mode 0600); on Linux the env file is sourced from `~/.profile`.
-- **Refused on Linux** (with a message from `validate`): `provision.casks`, `ui`, `moshi`, `display: vnc` and `vnc-hypervisor` (and so `vnc_port`), `guest.auto_login`, `guest.screensharing`, `guest.tcc`, `guest.browser` and `guest.admin_password`. `provision.apt` is refused on macOS. `machine screenshot` says so when there is no display.
+- **Refused on Linux** (with a message from `validate`): `provision.casks`, `ui`, `display: vnc` (Screen Sharing; `vnc-hypervisor` and `vnc_port` work, for a desktop installed with `provision.apt`), `guest.auto_login`, `guest.screensharing`, `guest.tcc`, `guest.browser` and `guest.admin_password`. `provision.apt` is refused on macOS. `machine screenshot` says so when there is no display.
 
 ### Moshi host access
 

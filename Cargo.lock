@@ -804,6 +804,7 @@ dependencies = [
  "hd-machine",
  "hd-manifest",
  "hd-policy",
+ "hd-queue",
  "indexmap",
  "libc",
  "regex",
@@ -864,6 +865,7 @@ name = "herdr-declare"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "hd-extras",
  "hd-herdr",
@@ -873,6 +875,8 @@ dependencies = [
  "hd-policy",
  "hd-queue",
  "hd-runner",
+ "libc",
+ "serde",
  "serde_json",
  "toml_edit",
 ]

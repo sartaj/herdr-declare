@@ -43,6 +43,8 @@ pub enum QueueCmd {
     },
     /// The queue as a full-pane app (reloads live, relays answers when no runner does)
     Tui,
+    /// Deliver answered items to their agents (those idle now); the rest stay pending. For a timer when no runner runs
+    Relay,
 }
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
@@ -61,7 +63,7 @@ pub fn decl() -> hm::QueueDecl {
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| root.join(hm::DECLARED_DIR).join("queue.jsonl"));
-            hm::QueueDecl { enabled: false, path, tab: None, notify: false }
+            hm::QueueDecl { enabled: false, path, tab: None, notify: false, agent: None, on_push: Vec::new() }
         }
     }
 }
@@ -100,10 +102,31 @@ pub fn push(n: NewItem, agent: Option<&str>) -> Result<String, String> {
     let d = decl();
     let q = StubQueue::at(&d.path);
     let id = q.push(&n).map_err(|e| e.to_string())?;
+    if !d.on_push.is_empty()
+        && let Some(e) = q.get(&id)
+    {
+        crate::on_push::on_new_item(&d.on_push, &id, entry_json(&e));
+    }
     if d.notify && n.priority == "high" {
         let _ = client.notification_show(&format!("queue {id}: {}", n.agent), Some(&n.title));
     }
+    if let Some(relay) = d.agent.as_deref().filter(|r| *r != n.agent) {
+        wake_relay_agent(&client, relay, &id, &n);
+    }
     Ok(id)
+}
+
+/// Tell the relay agent a new item is waiting, only when it is idle or done: a busy one (asking the owner right now)
+/// re-reads the open items after each answer, so nothing is lost by skipping.
+fn wake_relay_agent(client: &Client, relay: &str, id: &str, n: &NewItem) {
+    let idle = matches!(
+        client.agent_get(relay),
+        Ok(Some(ref i)) if matches!(i.agent_status, hd_herdr::AgentStatus::Idle | hd_herdr::AgentStatus::Done)
+    );
+    if idle {
+        let pri = if n.priority == "high" { " (high)" } else { "" };
+        let _ = client.agent_prompt(relay, &format!("[queue] new {id}{pri} from {}: {}", n.agent, n.title));
+    }
 }
 
 pub fn run(sub: Option<QueueCmd>, popup: bool, seed: bool) -> ExitCode {
@@ -136,6 +159,9 @@ pub fn run(sub: Option<QueueCmd>, popup: bool, seed: bool) -> ExitCode {
         Some(QueueCmd::Answer { id, action }) => match q.answer(&id, &action) {
             Ok(()) => {
                 println!("{id}: {action}");
+                for l in hd_queue::relay_pending_via(&q, &Client::new(), Some(&crate::inbox_cmd::intercom())) {
+                    println!("{l}");
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => fail(e),
@@ -152,6 +178,15 @@ pub fn run(sub: Option<QueueCmd>, popup: bool, seed: bool) -> ExitCode {
             None => fail(format!("no item {id}")),
         },
         Some(QueueCmd::Tui) => tui(&q),
+        Some(QueueCmd::Relay) => {
+            for l in crate::on_push::sweep(&q, &decl().on_push) {
+                println!("{l}");
+            }
+            for l in hd_queue::relay_pending_via(&q, &Client::new(), Some(&crate::inbox_cmd::intercom())) {
+                println!("{l}");
+            }
+            ExitCode::SUCCESS
+        }
         None if seed => {
             for i in hd_queue::sample_items() {
                 let mut i = i;
@@ -174,12 +209,13 @@ pub fn run(sub: Option<QueueCmd>, popup: bool, seed: bool) -> ExitCode {
 fn tui(q: &StubQueue) -> ExitCode {
     let client = Client::new();
     let d = decl();
+    let ic = crate::inbox_cmd::intercom();
     let mut tick = || -> Option<String> {
         // the runner relays when it is up; the app does it itself otherwise
         if !d.enabled || matches!(hd_runner::status(None), Ok(Some(_))) {
             return None;
         }
-        hd_queue::relay_pending(q, &client).into_iter().find(|l| l.contains("relayed to") || l.contains("failed"))
+        hd_queue::relay_pending_via(q, &client, Some(&ic)).into_iter().find(|l| l.contains("relayed to") || l.contains("failed"))
     };
     match hd_queue::tui(q, &mut tick) {
         Ok(()) => ExitCode::SUCCESS,

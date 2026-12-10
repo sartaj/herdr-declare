@@ -353,8 +353,9 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
                 e.push(format!("{wh}: {k} is macOS only, it cannot be used with os: linux"));
             }
         }
-        if m.get(&Key::s("display")).and_then(|d| d.as_str()).is_some_and(|d| d != "none") {
-            e.push(format!("{wh}: display must be none with os: linux (vnc and vnc-hypervisor are macOS only for now)"));
+        // vnc is macOS Screen Sharing; the hypervisor's own VNC shows any guest's framebuffer, Linux included.
+        if m.get(&Key::s("display")).and_then(|d| d.as_str()).is_some_and(|d| d == "vnc") {
+            e.push(format!("{wh}: display vnc is macOS only (Screen Sharing); use vnc-hypervisor or none with os: linux"));
         }
     }
     if let Some(d) = m.get(&Key::s("driver")) {

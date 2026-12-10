@@ -14,6 +14,21 @@ pub fn root_file() -> PathBuf {
     dir.join("root")
 }
 
+/// The managed repo `inbox install-hooks` recorded for `inbox` commands on this machine.
+pub fn inbox_root_file() -> PathBuf {
+    root_file().with_file_name("inbox-root")
+}
+
+/// The file written before the rename (`mail-root`): read as a fallback, cleaned up on `--remove`.
+pub fn legacy_mail_root_file() -> PathBuf {
+    root_file().with_file_name("mail-root")
+}
+
+/// The recorded inbox root: `inbox-root`, else the old `mail-root`.
+fn recorded_inbox_root() -> Option<String> {
+    std::fs::read_to_string(inbox_root_file()).or_else(|_| std::fs::read_to_string(legacy_mail_root_file())).ok()
+}
+
 fn needs_root(c: &Cmd) -> bool {
     match c {
         Cmd::Validate { path } => path.is_none(),
@@ -32,6 +47,15 @@ pub fn setup(root: Option<PathBuf>, cmd: &Cmd) -> Option<ExitCode> {
             eprintln!("herdr-declare: --root {}: no .herdr-declared/.herdr-declare.yml there", r.display());
             return Some(ExitCode::from(2));
         }
+        hm::set_root(r);
+        return None;
+    }
+    // `inbox` (or its alias `mail`) from an agent's worktree: the worktree's own manifest may be a stale branch copy
+    // (or absent), so the root `inbox install-hooks` recorded for this machine wins over cwd discovery (HERDR_DECLARE_ROOT still wins).
+    if matches!(cmd, Cmd::Inbox { .. })
+        && std::env::var("HERDR_DECLARE_ROOT").map_or(true, |v| v.is_empty())
+        && let Some(r) = recorded_inbox_root().map(|t| PathBuf::from(t.trim())).filter(|r| hm::manifest_path(r).is_file())
+    {
         hm::set_root(r);
         return None;
     }

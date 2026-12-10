@@ -110,7 +110,9 @@ impl GuestSpec {
         }
         if self.herdr_at_boot {
             let how = if self.linux { "systemd user unit with linger" } else { "LaunchAgent" };
-            v.push((Stage::HerdrAtBoot, json!(true), format!("herdr at boot ({how}, tmux session herdr)")));
+            // The macOS value names the LaunchAgent revision, so VMs set up before MaterializeDatalessFiles rewrite it once.
+            let val = if self.linux { json!(true) } else { json!({ "materialize_dataless": true }) };
+            v.push((Stage::HerdrAtBoot, val, format!("herdr at boot ({how}, tmux session herdr)")));
         }
         if self.auto_login {
             v.push((Stage::AutoLogin, json!(true), "auto-login (kcpassword from the gopass admin password, no rotation)".into()));
@@ -289,6 +291,7 @@ cat > "$plist.new" <<EOF
     <string>export PATH=/opt/homebrew/bin:/usr/local/bin:\$HOME/.local/bin:\$PATH; pgrep -x herdr >/dev/null || tmux has-session -t herdr 2>/dev/null || tmux new-session -d -s herdr herdr</string>
   </array>
   <key>RunAtLoad</key><true/>
+  <key>MaterializeDatalessFiles</key><true/>
 </dict>
 </plist>
 EOF

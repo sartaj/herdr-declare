@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 hd-manifest = { path = "../manifest" }
 hd-herdr = { path = "../herdr" }
+hd-queue = { path = "../queue" }
 hd-policy = { path = "../policy" }
 hd-extras = { path = "../extras" }
 hd-machine = { path = "../machine" }

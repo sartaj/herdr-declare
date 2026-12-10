@@ -71,6 +71,58 @@ pub struct QueueDecl {
     pub tab: Option<(String, String)>,
     /// Show a herdr notification for a new high-priority item.
     pub notify: bool,
+    /// The agent that relays items to the owner (Claude's question UI). `push` wakes it with a one-line prompt.
+    pub agent: Option<String>,
+    /// Command and arguments run (detached) once per pushed item, the item's JSON on stdin.
+    pub on_push: Vec<String>,
+}
+
+/// The `status:` block (one status view per repo). Paths are resolved against the repo root.
+#[derive(Clone, Debug, Serialize)]
+pub struct StatusDecl {
+    pub milestones: Option<PathBuf>,
+    pub daily_dir: Option<PathBuf>,
+    /// Where `status --write` and `status tick` put `index.html` and `status.md`.
+    pub out: Option<PathBuf>,
+    pub url: Option<String>,
+    /// Command and arguments run once per blocked transition, the message on stdin.
+    pub notify: Vec<String>,
+    /// agent name -> state file whose `## Blocked` section explains a block.
+    pub state_files: Vec<(String, PathBuf)>,
+}
+
+/// The inbox log override: `HERDR_DECLARE_INBOX`, else the old name `HERDR_DECLARE_MAIL`.
+pub fn inbox_env() -> Option<String> {
+    ["HERDR_DECLARE_INBOX", "HERDR_DECLARE_MAIL"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+}
+
+/// Backward compatibility: an `inbox.jsonl` that does not exist yet, next to a `mail.jsonl` that does, means the
+/// log was written before the rename, so keep using it.
+pub fn legacy_mail_log(path: PathBuf) -> PathBuf {
+    if path.file_name().is_some_and(|f| f == "inbox.jsonl") && !path.exists() {
+        let old = path.with_file_name("mail.jsonl");
+        if old.is_file() {
+            return old;
+        }
+    }
+    path
+}
+
+/// The `intercom:` block (agent-to-agent messages). A missing block means disabled with the default path.
+#[derive(Clone, Debug, Serialize)]
+pub struct IntercomDecl {
+    pub enabled: bool,
+    /// The JSONL log: `HERDR_DECLARE_INBOX` (else the old `HERDR_DECLARE_MAIL`), else the declared path, else
+    /// `.herdr-declared/inbox.jsonl` under the repo. An `inbox.jsonl` that does not exist falls back to a sibling `mail.jsonl` that does.
+    pub path: PathBuf,
+    /// Agents a human types into (the chief of staff). Inbox messages never type into them; their hooks deliver it.
+    pub front: Vec<String>,
+    /// The agent that takes messages other agents address to a front agent, and sends the front agent only digests.
+    pub liaison: Option<String>,
+    /// Senders whose messages to a front agent skips the liaison (the owner's channels: `queue`, `imessage`).
+    pub direct: Vec<String>,
+    /// herdr notification when a message for a front agent finds no hook waiter.
+    pub notify: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -499,6 +551,66 @@ impl Manifest {
             path,
             tab,
             notify: q.and_then(|q| q.get("notify")).and_then(|b| b.as_bool()).unwrap_or(false),
+            agent: q.and_then(|q| opt_str(q.get("agent"))).filter(|a| !a.is_empty()),
+            on_push: strs(q.and_then(|q| q.get("on_push"))),
+        }
+    }
+
+    /// The `status:` block, or None when the manifest has none.
+    pub fn status(&self) -> Option<StatusDecl> {
+        let m = self.doc.get("status").filter(|q| q.is_map())?;
+        let path = |k: &str| {
+            opt_str(m.get(k)).map(|p| {
+                let p = PathBuf::from(crate::expand_user(&p));
+                if p.is_absolute() { p } else { self.root.join(p) }
+            })
+        };
+        let state_files = m
+            .get("state_files")
+            .and_then(|s| s.as_map())
+            .map(|sm| {
+                sm.iter()
+                    .filter_map(|(k, v)| {
+                        let p = PathBuf::from(crate::expand_user(v.as_str()?));
+                        Some((k.as_str()?.to_string(), if p.is_absolute() { p } else { self.root.join(p) }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(StatusDecl {
+            milestones: path("milestones"),
+            daily_dir: path("daily_dir"),
+            out: path("out"),
+            url: opt_str(m.get("url")),
+            notify: strs(m.get("notify")),
+            state_files,
+        })
+    }
+
+    pub fn intercom(&self) -> IntercomDecl {
+        let m = self.doc.get("intercom").filter(|q| q.is_map());
+        let env_path = inbox_env();
+        let path = match env_path.or_else(|| opt_str(m.and_then(|q| q.get("path")))) {
+            Some(p) => {
+                let p = PathBuf::from(crate::expand_user(&p));
+                if p.is_absolute() { p } else { self.root.join(p) }
+            }
+            None => self.root.join(DECLARED_DIR).join("inbox.jsonl"),
+        };
+        let path = legacy_mail_log(path);
+        let list = |k: &str| -> Vec<String> {
+            m.and_then(|q| q.get(k))
+                .and_then(|v| v.as_seq())
+                .map(|items| items.iter().filter_map(|i| i.as_str().map(String::from)).filter(|i| !i.is_empty()).collect())
+                .unwrap_or_default()
+        };
+        IntercomDecl {
+            enabled: m.is_some_and(|q| q.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true)),
+            path,
+            front: list("front"),
+            liaison: m.and_then(|q| opt_str(q.get("liaison"))).filter(|a| !a.is_empty()),
+            direct: list("direct"),
+            notify: m.and_then(|q| q.get("notify")).and_then(|b| b.as_bool()).unwrap_or(false),
         }
     }
 

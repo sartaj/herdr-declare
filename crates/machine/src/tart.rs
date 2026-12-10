@@ -242,6 +242,9 @@ impl Driver for Tart {
     }
 
     fn stop(&self, vm: &str) -> Result<()> {
+        // Flush the guest's page cache first (best effort): `tart stop` force-kills after the timeout, and an Ubuntu
+        // guest that ignores the ACPI request lost recently written files (zero-filled ~/.profile) without it.
+        let _ = self.exec(vm, &["sync".to_string()], None, Duration::from_secs(30));
         self.tart_ok(&["stop", vm, "--timeout", "30"], Duration::from_secs(90)).map(|_| ())
     }
 
