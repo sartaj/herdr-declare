@@ -329,6 +329,54 @@ impl<'a> Supervisor<'a> {
     }
 
     // ---- employees ----
+    /// The worktree of branch `emp/<name>` (`git worktree list --porcelain` in the repo root, same rule as declare).
+    fn employee_worktree(&self, n: &str) -> Option<String> {
+        let root = gs(self.cfg, "_repo_root").unwrap_or("");
+        let argv: Vec<String> = ["git", "-C", root, "worktree", "list", "--porcelain"].iter().map(|s| s.to_string()).collect();
+        let (rc, out) = self.run.run(&argv, None);
+        if rc != 0 {
+            return None;
+        }
+        let want = format!("branch refs/heads/emp/{n}");
+        let mut path: Option<String> = None;
+        for line in py_splitlines(&out) {
+            if let Some(p) = line.strip_prefix("worktree ") {
+                path = Some(p.to_string());
+            } else if line == want {
+                return path;
+            }
+        }
+        None
+    }
+
+    /// After a host restart a session can come back alive in its pane without its herdr name. When exactly one
+    /// unnamed agent runs in the employee's worktree, give it the name back instead of restarting it.
+    fn adopt_unnamed(&mut self, n: &str) {
+        let Some(wt) = self.employee_worktree(n) else { return };
+        let Ok(list) = self.client.agent_list() else { return };
+        // Canonicalize so a symlinked or /private-prefixed cwd still matches; fall back to the string.
+        let norm = |p: &str| {
+            let t = p.trim_end_matches('/');
+            std::fs::canonicalize(t).map(|c| c.to_string_lossy().into_owned()).unwrap_or_else(|_| t.to_string())
+        };
+        let wt = norm(&wt);
+        let hits: Vec<String> = list
+            .iter()
+            .filter(|a| a.name.as_deref().is_none_or(|s| s.trim().is_empty()))
+            .filter(|a| [&a.cwd, &a.foreground_cwd].iter().any(|c| c.as_deref().is_some_and(|c| norm(c) == wt)))
+            .map(|a| a.pane_id.clone())
+            .collect();
+        match hits.as_slice() {
+            [] => {}
+            [pane] if self.dry => self.log(n, &format!("would adopt unnamed agent in {pane} (rename), not restart"), "adopt.unnamed"),
+            [pane] => match self.client.agent_rename(pane, n) {
+                Ok(()) => self.log(n, &format!("adopted unnamed agent in {pane} (renamed), not restarted"), "adopt.unnamed"),
+                Err(e) => self.log(n, &format!("adopt of unnamed agent in {pane} failed: {e}"), "adopt.unnamed"),
+            },
+            many => self.log(n, &format!("{} unnamed agents in {wt} ({}), not adopting", many.len(), many.join(", ")), "adopt.unnamed"),
+        }
+    }
+
     fn state_line(&self, path: &str) -> String {
         // Charters put "fully blocked on: ..." on line 1 (no "status:" label); return it whole so rules can
         // match it. Otherwise the first "status:" line, without the label.
@@ -404,6 +452,9 @@ impl<'a> Supervisor<'a> {
         let tmpl = gs(emp, "state_file").unwrap_or("{employees_dir}/{name}/state.md");
         let f = expand_user(&py_format(tmpl, &[("employees_dir", &self.employees_dir), ("name", &n)]));
         let line = self.state_line(&f);
+        if emp.get("enabled") != Some(&Value::Bool(false)) && self.agent(&n).is_none() {
+            self.adopt_unnamed(&n);
+        }
         let st = self.status(&n);
         if emp.get("enabled") == Some(&Value::Bool(false)) {
             let role = gs(emp, "role").unwrap_or("").to_string();
@@ -1055,4 +1106,137 @@ fn py_format(t: &str, kw: &[(&str, &str)]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+
+    const WT: &str = "/wt/emp-product";
+
+    /// Answers git worktree list for the employee and records every command.
+    struct FakeRunner(String);
+    impl Runner for FakeRunner {
+        fn run(&self, argv: &[String], _env: Option<&[(String, String)]>) -> (i32, String) {
+            if argv.contains(&"worktree".to_string()) {
+                return (0, self.0.clone());
+            }
+            (1, String::new())
+        }
+    }
+
+    fn agent(pane: &str, name: Option<&str>, cwd: &str) -> Value {
+        let mut a = json!({"agent_status": "idle", "focused": false, "pane_id": pane, "revision": 1, "tab_id": "t1",
+            "terminal_id": "x", "workspace_id": "w1", "agent": "codex", "cwd": cwd});
+        if let Some(n) = name {
+            a["name"] = json!(n);
+        }
+        a
+    }
+
+    /// A herdr socket serving agent.list / agent.get / agent.rename over `agents`; returns the rename calls.
+    fn fake_herdr(dir: &Path, agents: Vec<Value>) -> (Client, Arc<Mutex<Vec<(String, String)>>>) {
+        let sock = dir.join("herdr.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let agents = Arc::new(Mutex::new(agents));
+        let renames = Arc::new(Mutex::new(Vec::new()));
+        let (a2, r2) = (agents.clone(), renames.clone());
+        std::thread::spawn(move || {
+            for conn in l.incoming().flatten() {
+                let mut line = String::new();
+                if BufReader::new(&conn).read_line(&mut line).is_err() {
+                    continue;
+                }
+                let req: Value = serde_json::from_str(&line).unwrap_or_default();
+                let p = &req["params"];
+                let mut ag = a2.lock().unwrap();
+                let res = match req["method"].as_str().unwrap_or("") {
+                    "agent.list" => json!({"result": {"agents": *ag}}),
+                    "agent.get" => match ag.iter().find(|a| a["name"] == p["target"] || a["pane_id"] == p["target"]) {
+                        Some(a) => json!({"result": {"agent": a}}),
+                        None => json!({"error": {"code": "agent_not_found", "message": "no such agent"}}),
+                    },
+                    "agent.rename" => {
+                        let (t, n) = (p["target"].as_str().unwrap().to_string(), p["name"].as_str().unwrap().to_string());
+                        for a in ag.iter_mut().filter(|a| a["pane_id"] == p["target"]) {
+                            a["name"] = json!(n);
+                        }
+                        r2.lock().unwrap().push((t, n));
+                        json!({"result": {}})
+                    }
+                    _ => json!({"error": {"code": "unknown", "message": "unsupported"}}),
+                };
+                let _ = (&conn).write_all(format!("{res}\n").as_bytes());
+            }
+        });
+        (Client::with_socket(sock), renames)
+    }
+
+    /// Run `product` through two rules: running -> leave, not running -> restart (no script, so it logs and fails).
+    fn run_product(tag: &str, agents: Vec<Value>, dry: bool) -> (String, Vec<(String, String)>) {
+        let dir = std::env::temp_dir().join(format!("hd-adopt-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (client, renames) = fake_herdr(&dir, agents);
+        let cfg = json!({
+            "_repo_root": "/repo",
+            "globals": {"supervise_log": dir.join("logs/supervise.log").to_string_lossy()},
+            "relay": {"employees_dir": dir.join("emp").to_string_lossy()},
+            "supervisor": {},
+            "rule": [
+                {"id": "alive", "herdr": ["running"], "action": "leave"},
+                {"id": "not-running", "herdr": ["not running"], "action": "restart"},
+            ],
+        });
+        let porcelain = format!("worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\nworktree {WT}\nHEAD bbb\nbranch refs/heads/emp/product\n");
+        let mut sup = Supervisor::new(&cfg, client, dry);
+        sup.run = Box::new(FakeRunner(porcelain));
+        sup.out_mode = OutMode::Collect;
+        let rid = sup.run_employee(&json!({"name": "product", "role": "employee"}));
+        let out = (rid, sup.lines.join("\n"));
+        let r = renames.lock().unwrap().clone();
+        let _ = std::fs::remove_dir_all(&dir);
+        (format!("{} || {}", out.0, out.1), r)
+    }
+
+    #[test]
+    fn unnamed_agent_in_worktree_is_renamed_not_restarted() {
+        let (out, ren) = run_product("one", vec![agent("p1", None, WT), agent("p2", Some("ops"), "/wt/emp-ops")], false);
+        assert_eq!(ren, vec![("p1".to_string(), "product".to_string())]);
+        assert!(out.starts_with("alive ||"), "{out}");
+        assert!(out.contains("adopted unnamed agent in p1 (renamed), not restarted"), "{out}");
+    }
+
+    #[test]
+    fn foreground_cwd_and_empty_name_also_match() {
+        let mut a = agent("p1", Some(""), "/elsewhere");
+        a["foreground_cwd"] = json!(format!("{WT}/"));
+        let (_, ren) = run_product("fg", vec![a], false);
+        assert_eq!(ren.len(), 1);
+    }
+
+    #[test]
+    fn no_match_falls_through_to_restart_rule() {
+        let (out, ren) = run_product("none", vec![agent("p1", None, "/wt/emp-other"), agent("p2", Some("ops"), WT)], false);
+        assert!(ren.is_empty());
+        assert!(out.starts_with("not-running ||"), "{out}");
+    }
+
+    #[test]
+    fn two_matches_do_not_rename() {
+        let (out, ren) = run_product("two", vec![agent("p1", None, WT), agent("p2", None, WT)], false);
+        assert!(ren.is_empty());
+        assert!(out.starts_with("not-running ||"), "{out}");
+        assert!(out.contains("2 unnamed agents"), "{out}");
+    }
+
+    #[test]
+    fn dry_mode_does_not_rename() {
+        let (out, ren) = run_product("dry", vec![agent("p1", None, WT)], true);
+        assert!(ren.is_empty());
+        assert!(out.contains("would adopt unnamed agent in p1"), "{out}");
+    }
 }
