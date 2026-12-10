@@ -354,7 +354,11 @@ impl<'a> Supervisor<'a> {
     fn adopt_unnamed(&mut self, n: &str) {
         let Some(wt) = self.employee_worktree(n) else { return };
         let Ok(list) = self.client.agent_list() else { return };
-        let norm = |p: &str| p.trim_end_matches('/').to_string();
+        // Canonicalize so a symlinked or /private-prefixed cwd still matches; fall back to the string.
+        let norm = |p: &str| {
+            let t = p.trim_end_matches('/');
+            std::fs::canonicalize(t).map(|c| c.to_string_lossy().into_owned()).unwrap_or_else(|_| t.to_string())
+        };
         let wt = norm(&wt);
         let hits: Vec<String> = list
             .iter()
