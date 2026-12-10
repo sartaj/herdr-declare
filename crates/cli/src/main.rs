@@ -6,12 +6,15 @@ use std::process::ExitCode;
 
 mod declare_cmd;
 mod machine_cmd;
+mod inbox_cmd;
 mod mcp;
+mod on_push;
 mod plugin_cmd;
 mod policy_cmd;
 mod queue_cmd;
 mod root;
 mod runner_cmd;
+mod status_cmd;
 mod wave2;
 
 #[derive(Parser)]
@@ -115,6 +118,26 @@ enum Cmd {
         /// Push 5 sample items (development)
         #[arg(long)]
         seed: bool,
+    },
+    /// One status view per repo: milestones, who is blocked on what, what needs the owner
+    Status {
+        #[command(subcommand)]
+        sub: Option<status_cmd::StatusCmd>,
+        /// Print the gathered data as JSON
+        #[arg(long)]
+        json: bool,
+        /// Clear and re-render every 30 seconds
+        #[arg(long)]
+        watch: bool,
+        /// Write status.md and index.html into DIR (default: status.out), only when the content changed
+        #[arg(long, value_name = "DIR", num_args = 0..=1)]
+        write: Option<Option<PathBuf>>,
+    },
+    /// Agent-to-agent inbox (the intercom): send, reply, list, thread, log, relay, install-hooks (`mail` still works)
+    #[command(alias = "mail")]
+    Inbox {
+        #[command(subcommand)]
+        sub: inbox_cmd::InboxCmd,
     },
     /// Prompt the coordinator agent
     Talk { text: Option<String> },
@@ -293,6 +316,8 @@ fn main() -> ExitCode {
         Cmd::Export { plugins } => wave2::export(plugins),
         Cmd::Keys { kind } => wave2::keys(kind_args(kind)),
         Cmd::Queue { sub, popup, seed } => queue_cmd::run(sub, popup, seed),
+        Cmd::Status { sub, json, watch, write } => status_cmd::run(sub, json, watch, write),
+        Cmd::Inbox { sub } => inbox_cmd::run(sub),
         Cmd::Action { id } => wave2::action(&id),
         Cmd::Startup => wave2::startup(),
         Cmd::Doctor => plugin_cmd::doctor(),

@@ -110,6 +110,24 @@ struct QueueTab {
 #[derive(JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
+struct IntercomDeclSchema {
+    /// Default true when the block exists.
+    enabled: Option<bool>,
+    /// The JSONL inbox log (default `.herdr-declared/inbox.jsonl`, or an existing `mail.jsonl` beside it; `HERDR_DECLARE_INBOX` overrides, the old `HERDR_DECLARE_MAIL` too).
+    path: Option<String>,
+    /// Agents a human types into (the chief of staff). Inbox messages are never typed into them; their hooks deliver it.
+    front: Option<Vec<String>>,
+    /// An agent that takes messages other agents address to a front agent and sends it only digests.
+    liaison: Option<String>,
+    /// Senders whose messages to a front agent skips the liaison (for example `queue`, `imessage`).
+    direct: Option<Vec<String>>,
+    /// Show a herdr notification when a message for a front agent finds no hook waiter.
+    notify: Option<bool>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 struct QueueDeclSchema {
     /// Default true when the block exists.
     enabled: Option<bool>,
@@ -119,6 +137,29 @@ struct QueueDeclSchema {
     tab: Option<QueueTab>,
     /// Show a herdr notification for a new high-priority item.
     notify: Option<bool>,
+    /// An agent (declared under `agents`) that relays items to the owner with Claude's question UI; `push` wakes it.
+    agent: Option<String>,
+    /// A command and arguments run detached once per pushed item, with the item's JSON on stdin (never in argv).
+    /// Items open when this is first set are handed off too (docs/status.md).
+    on_push: Option<Vec<String>>,
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct StatusDeclSchema {
+    /// Milestones file (`## M1 Name` sections with status, target, owner, next, blocked lines). Relative to the repo root.
+    milestones: Option<String>,
+    /// Directory of daily summaries; the newest `*.md` is the latest.
+    daily_dir: Option<String>,
+    /// Directory `status --write` and `status tick` write `index.html` and `status.md` into.
+    out: Option<String>,
+    /// Address of the page, added to notifications.
+    url: Option<String>,
+    /// A command and arguments run once per blocked transition, the message on stdin.
+    notify: Option<Vec<String>>,
+    /// agent name -> state file; its `## Blocked` section explains why the agent is blocked.
+    state_files: Option<Map<String>>,
 }
 
 #[derive(JsonSchema, Deserialize)]
@@ -153,6 +194,8 @@ struct Provision {
     casks: Option<Vec<String>>,
     /// Install Homebrew (non-interactive; needs passwordless sudo) before the other steps, for a VM from a bare install.
     homebrew: Option<bool>,
+    /// Debian packages for `os: linux`: `apt-get update`, then `apt-get install -y` (passwordless sudo).
+    apt: Option<Vec<String>>,
 }
 
 #[derive(JsonSchema, Deserialize)]
@@ -255,6 +298,8 @@ struct MoshiDecl {
     host_access: Option<bool>,
     /// Display name in Moshi, default the machine name.
     name: Option<String>,
+    /// Host command (argv) that gets the one-time host link on stdin, for example a script that texts it to you.
+    deliver: Option<Vec<String>>,
 }
 
 #[derive(JsonSchema, Deserialize)]
@@ -263,6 +308,8 @@ struct MoshiDecl {
 struct MachineDecl {
     /// `tart`. At most 2 macOS machines per Mac.
     driver: Option<String>,
+    /// `macos` (default) or `linux`. A Linux guest (for example `ghcr.io/cirruslabs/ubuntu:24.04`) is not counted in the two-macOS-VM cap and refuses macOS-only keys.
+    os: Option<String>,
     image: String,
     cpu: Option<u32>,
     /// `24G` or `8192M`.
@@ -274,7 +321,10 @@ struct MachineDecl {
     display: Option<String>,
     /// `nat` (default), `softnet` or `bridged:<interface>`, for example `bridged:en0`.
     network: Option<String>,
-    /// share name -> host path, mounted at /Volumes/My Shared Files/<name>.
+    /// Fixed host port (1024-65535, unique across machines) that `machine vnc-proxy` forwards to the live hypervisor VNC port. Needs `display: vnc-hypervisor`.
+    #[schemars(range(min = 1024, max = 65535))]
+    vnc_port: Option<u16>,
+    /// share name -> host path, mounted at /Volumes/My Shared Files/<name> (macOS) or /mnt/<name> (Linux).
     dirs: Option<Map<String>>,
     provision: Option<Provision>,
     secrets: Option<VmSecretsDecl>,
@@ -550,6 +600,10 @@ struct ManifestSchema {
     keys: Option<Map<KeyDecl>>,
     jobs: Option<Map<JobDecl>>,
     queue: Option<QueueDeclSchema>,
+    /// Agent-to-agent inbox (docs/agent-intercom.md).
+    intercom: Option<IntercomDeclSchema>,
+    /// One status view per repo (docs/status.md).
+    status: Option<StatusDeclSchema>,
     channels: Option<Map<Value>>,
     brain: Option<Map<Value>>,
     plugins: Option<Map<Value>>,

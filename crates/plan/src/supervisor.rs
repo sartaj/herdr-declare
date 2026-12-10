@@ -40,6 +40,8 @@ pub struct Supervisor<'a> {
     emp_script: String,
     loop_prompt: String,
     pub coceo: Option<String>,
+    /// The manifest's `intercom:` block when on: prompts aimed at a front agent go to the inbox instead of being typed.
+    pub intercom: Option<hd_queue::Intercom>,
     prompts_sent: u32,
     pub messaged: BTreeSet<String>,
     /// Employees whose rename is pending or failed: never started, restarted or stopped under the new name.
@@ -47,6 +49,19 @@ pub struct Supervisor<'a> {
     /// `{new name: [old names]}` from the manifest: an employee is not started while an old-name session is live.
     pub renamed_from: std::collections::BTreeMap<String, Vec<String>>,
     pub sleep: Box<dyn Fn(u64) + 'a>,
+}
+
+/// The `intercom:` block of the manifest this config came from (`_path`), when it is on.
+fn intercom_of(cfg: &Value) -> Option<hd_queue::Intercom> {
+    let d = hd_manifest::read_manifest(Path::new(gs(cfg, "_path")?)).ok()?.intercom();
+    d.enabled.then(|| hd_queue::Intercom {
+        enabled: true,
+        path: d.path,
+        front: d.front,
+        liaison: d.liaison,
+        direct: d.direct,
+        notify: d.notify,
+    })
 }
 
 fn is_enabled(v: &Value) -> bool {
@@ -131,6 +146,7 @@ impl<'a> Supervisor<'a> {
             log_dir,
             sup,
             coceo: None,
+            intercom: intercom_of(cfg),
             prompts_sent: 0,
             messaged: BTreeSet::new(),
             skip: BTreeSet::new(),
@@ -248,6 +264,25 @@ impl<'a> Supervisor<'a> {
     }
 
     pub fn prompt(&mut self, name: &str, text: &str) -> bool {
+        self.prompt_as("supervisor", name, text, true)
+    }
+
+    /// A human types into a front agent, so with the intercom on it is never typed into: the text goes to the inbox from
+    /// `from` (through the liaison when `routed`), and the agent's hooks hand it over. Anyone else is prompted as before.
+    pub fn prompt_as(&mut self, from: &str, name: &str, text: &str, routed: bool) -> bool {
+        if let Some(ic) = self.intercom.as_ref().filter(|i| i.enabled && i.is_front(name)) {
+            let sent = if routed {
+                ic.send(&self.client, from, name, None, text).map(|_| ())
+            } else {
+                ic.store().send(from, name, None, None, text).map(|m| {
+                    ic.deliver_new(&self.client, &m);
+                })
+            };
+            if sent.is_ok() {
+                self.messaged.insert(name.to_string());
+            }
+            return sent.is_ok();
+        }
         let ok = self.client.agent_prompt(name, text).is_ok();
         if ok {
             self.messaged.insert(name.to_string());
@@ -819,7 +854,7 @@ impl<'a> Supervisor<'a> {
             if self.dry {
                 self.log(&lname, &format!("{sid} due ({detail}), would prompt"), &rid);
                 self.prompts_sent += 1;
-            } else if self.prompt(&coceo, gs(s, "prompt").unwrap_or("")) {
+            } else if self.prompt_as("schedule", &coceo, gs(s, "prompt").unwrap_or(""), false) {
                 match &mark {
                     Some(m) => self.write(&mf, m),
                     None => self.touch(&mf),
@@ -928,7 +963,7 @@ impl<'a> Supervisor<'a> {
             "[supervisor] Session loop {lid} is turned off in the herdr-declare manifest. Use CronList and CronDelete \
              to delete every scheduled job whose prompt contains \"[loop-id: {lid}]\". Do not create a new one."
         );
-        if !self.prompt(name, &text) {
+        if !self.prompt_as("supervisor", name, &text, false) {
             self.log(name, &format!("herdr={} loop removal send FAILED, marker kept", tg.st), &rid);
             return;
         }
@@ -978,7 +1013,11 @@ impl<'a> Supervisor<'a> {
             "{every} Read {skill_path} and follow it. (Schedule this in this session only, with CronCreate. Do not \
              offer or ask about a cloud schedule.) [loop-id: {lid}]"
         );
-        let text = if replace {
+        // a front agent gets inbox messages, not typed input, and the inbox cannot run a slash command: use the Skill-tool form
+        let front = self.intercom.as_ref().is_some_and(|i| i.is_front(name));
+        let text = if front && !replace {
+            format!("[supervisor] Use the Skill tool to run the loop skill with exactly these arguments: {job}")
+        } else if replace {
             // Not a slash command, so the delete can come first; the session then runs /loop itself.
             format!(
                 "[supervisor] First use CronList and CronDelete to delete every scheduled job whose prompt contains \
@@ -987,7 +1026,7 @@ impl<'a> Supervisor<'a> {
         } else {
             format!("/loop {job}")
         };
-        if !self.prompt(name, &text) {
+        if !self.prompt_as("supervisor", name, &text, false) {
             self.log(name, &format!("herdr={st} loop install send FAILED ({reason}), no marker written"), &rid);
             return;
         }

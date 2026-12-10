@@ -11,9 +11,10 @@ use crate::raw::loop_name_re;
 type Map_ = IndexMap<Key, Node>;
 
 pub const VM_DRIVERS: [&str; 1] = ["tart"];
-pub const VM_KEYS: [&str; 15] =
-    ["driver", "image", "cpu", "memory", "disk", "display", "network", "dirs", "provision", "secrets", "android", "moshi", "guest", "ui", "ssh_user"];
-const PROVISION_KEYS: [&str; 6] = ["brew", "npm", "run", "herdr", "casks", "homebrew"];
+pub const VM_KEYS: [&str; 17] =
+    ["driver", "os", "image", "cpu", "memory", "disk", "display", "network", "vnc_port", "dirs", "provision", "secrets", "android", "moshi", "guest", "ui", "ssh_user"];
+const PROVISION_KEYS: [&str; 7] = ["brew", "npm", "run", "herdr", "casks", "homebrew", "apt"];
+const OSES: [&str; 2] = ["macos", "linux"];
 const GUEST_KEYS: [&str; 10] =
     ["hostname", "admin_password", "ssh", "ssh_pubkey", "screensharing", "claude_preseed", "herdr_at_boot", "tcc", "browser", "auto_login"];
 const BROWSER_KEYS: [&str; 4] = ["app", "profile", "cdp_port", "logins"];
@@ -23,7 +24,7 @@ const TCC_KEYS: [&str; 3] = ["client", "services", "target"];
 pub const TCC_SERVICES: [&str; 8] =
     ["ScreenCapture", "Accessibility", "AppleEvents", "ListenEvent", "PostEvent", "SystemPolicyAllFiles", "Camera", "Microphone"];
 const SECRETS_KEYS: [&str; 5] = ["provider", "prefix", "names", "env_vars", "files"];
-const MOSHI_KEYS: [&str; 4] = ["pair_token", "hooks", "host_access", "name"];
+const MOSHI_KEYS: [&str; 5] = ["pair_token", "hooks", "host_access", "name", "deliver"];
 const SECRET_PROVIDERS: [&str; 1] = ["gopass"];
 const DISPLAYS: [&str; 3] = ["vnc", "vnc-hypervisor", "none"];
 /// Apple's license, and the Virtualization framework, allow two macOS VMs per Mac.
@@ -56,6 +57,10 @@ fn cask_re() -> &'static Regex {
 fn tcc_client_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"^([A-Za-z0-9][A-Za-z0-9._-]*|/[A-Za-z0-9._/@+-]+)$").unwrap())
+}
+fn apt_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9+.-]*$").unwrap())
 }
 fn prefix_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -163,6 +168,11 @@ fn moshi_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>)
             _ => e.push(format!("{wh}: moshi hooks must be a list of agent names like claude, codex")),
         }
     }
+    if let Some(d) = m.get(&Key::s("deliver")) {
+        if !d.as_seq().is_some_and(|s| !s.is_empty() && s.iter().all(|x| x.as_str().is_some_and(|t| !t.is_empty() && !t.contains('\0')))) {
+            e.push(format!("{wh}: moshi deliver must be a command as a list of strings (it gets the host link on stdin)"));
+        }
+    }
     if m.get(&Key::s("host_access")).is_some_and(|b| b.as_bool().is_none()) {
         e.push(format!("{wh}: moshi host_access must be true or false"));
     }
@@ -222,7 +232,7 @@ fn browser_errors(wg: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String
     }
 }
 
-fn guest_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>) {
+fn guest_errors(wh: &str, n: &Node, secrets: Option<&Node>, linux: bool, e: &mut Vec<String>) {
     let has_secrets = secrets.is_some_and(|s| s.is_map());
     let Some(m) = n.as_map() else {
         e.push(format!("{wh}: guest must be a map"));
@@ -230,6 +240,13 @@ fn guest_errors(wh: &str, n: &Node, secrets: Option<&Node>, e: &mut Vec<String>)
     };
     let wg = format!("{wh}: guest");
     e.extend(unknown(&wg, m, &GUEST_KEYS));
+    if linux {
+        for k in ["admin_password", "auto_login", "screensharing", "tcc", "browser"] {
+            if m.contains_key(&Key::s(k)) {
+                e.push(format!("{wg} {k} is macOS only, it cannot be used with os: linux"));
+            }
+        }
+    }
     if let Some(h) = m.get(&Key::s("hostname")) {
         if !h.as_str().is_some_and(|t| hostname_re().is_match(t)) {
             e.push(format!("{wg} hostname must be letters, digits and dashes (at most 63, not starting with a dash)"));
@@ -324,6 +341,23 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
         return;
     };
     e.extend(unknown(&wh, m, &VM_KEYS));
+    let linux = is_linux(m);
+    if let Some(o) = m.get(&Key::s("os")) {
+        if !o.as_str().is_some_and(|o| OSES.contains(&o)) {
+            e.push(format!("{wh}: os must be one of {}, got {}", OSES.join(", "), o.repr()));
+        }
+    }
+    if linux {
+        for k in ["ui"] {
+            if m.contains_key(&Key::s(k)) {
+                e.push(format!("{wh}: {k} is macOS only, it cannot be used with os: linux"));
+            }
+        }
+        // vnc is macOS Screen Sharing; the hypervisor's own VNC shows any guest's framebuffer, Linux included.
+        if m.get(&Key::s("display")).and_then(|d| d.as_str()).is_some_and(|d| d == "vnc") {
+            e.push(format!("{wh}: display vnc is macOS only (Screen Sharing); use vnc-hypervisor or none with os: linux"));
+        }
+    }
     if let Some(d) = m.get(&Key::s("driver")) {
         if !d.as_str().is_some_and(|d| VM_DRIVERS.contains(&d)) {
             e.push(format!("{wh}: unknown driver {} (known: {})", d.repr(), VM_DRIVERS.join(", ")));
@@ -350,6 +384,14 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
             e.push(format!("{wh}: display must be vnc, vnc-hypervisor or none"));
         }
     }
+    if let Some(p) = m.get(&Key::s("vnc_port")) {
+        if !p.as_i64().is_some_and(|p| (1024..=65535).contains(&p)) {
+            e.push(format!("{wh}: vnc_port must be a port from 1024 to 65535"));
+        }
+        if m.get(&Key::s("display")).and_then(|d| d.as_str()) != Some("vnc-hypervisor") {
+            e.push(format!("{wh}: vnc_port needs display: vnc-hypervisor"));
+        }
+    }
     if let Some(n) = m.get(&Key::s("network")) {
         let ok = n.as_str().is_some_and(|n| {
             n == "nat" || n == "softnet" || n.strip_prefix("bridged:").is_some_and(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_alphanumeric() || " -_.".contains(c)))
@@ -366,6 +408,9 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
                     if !k.as_str().is_some_and(|s| loop_name_re().is_match(s)) {
                         e.push(format!("{wh}: dirs name {} must be letters, digits, . _ -", k.repr()));
                     }
+                    if linux && !k.as_str().is_some_and(|s| secret_name_re().is_match(s) && s != "shared") {
+                        e.push(format!("{wh}: dirs name {} on a Linux guest is a path under /mnt: letters, digits, . _ -, starting with a letter or digit, and not shared", k.repr()));
+                    }
                     if !matches!(&v.kind, NodeKind::Str(s) if !s.trim().is_empty() && !s.contains(':')) {
                         e.push(format!("{wh}: dirs {} must be a host path (no colons)", k.py_str()));
                     }
@@ -378,7 +423,7 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
             None => e.push(format!("{wh}: provision must be a map")),
             Some(pm) => {
                 e.extend(unknown(&format!("{wh}: provision"), pm, &PROVISION_KEYS));
-                for k in ["brew", "npm", "run", "casks"] {
+                for k in ["brew", "npm", "run", "casks", "apt"] {
                     if let Some(n) = pm.get(&Key::s(k)) {
                         str_list(&wh, &format!("provision {k}"), n, e);
                     }
@@ -389,6 +434,19 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
                             e.push(format!("{wh}: provision cask {} must be a cask name like google-chrome", c.repr()));
                         }
                     }
+                }
+                if let Some(a) = pm.get(&Key::s("apt")) {
+                    if !linux {
+                        e.push(format!("{wh}: provision apt needs os: linux"));
+                    }
+                    for x in a.as_seq().into_iter().flatten() {
+                        if !x.as_str().is_some_and(|t| apt_re().is_match(t)) {
+                            e.push(format!("{wh}: provision apt package {} must be a Debian package name like jq", x.repr()));
+                        }
+                    }
+                }
+                if linux && pm.contains_key(&Key::s("casks")) {
+                    e.push(format!("{wh}: provision casks are macOS only, it cannot be used with os: linux"));
                 }
                 if pm.get(&Key::s("homebrew")).is_some_and(|h| h.as_bool().is_none()) {
                     e.push(format!("{wh}: provision homebrew must be true or false"));
@@ -408,7 +466,7 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
         moshi_errors(&wh, mo, m.get(&Key::s("secrets")), e);
     }
     if let Some(g) = m.get(&Key::s("guest")) {
-        guest_errors(&wh, g, m.get(&Key::s("secrets")), e);
+        guest_errors(&wh, g, m.get(&Key::s("secrets")), linux, e);
     }
     if let Some(u) = m.get(&Key::s("ssh_user")) {
         if !u.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 96 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '@')) {
@@ -438,6 +496,10 @@ fn vm_one(name: &Key, spec: &Node, e: &mut Vec<String>) {
     }
 }
 
+fn is_linux(m: &Map_) -> bool {
+    m.get(&Key::s("os")).and_then(|o| o.as_str()) == Some("linux")
+}
+
 /// Errors in `machines:` and in each agent's `machine:`; empty when neither is used.
 pub fn vm_errors(doc: &Node, agents: &Map_) -> Vec<String> {
     let mut e = Vec::new();
@@ -451,11 +513,19 @@ pub fn vm_errors(doc: &Node, agents: &Map_) -> Vec<String> {
                     vm_one(n, spec, &mut e);
                     declared.insert(n.py_str());
                 }
-                // every driver today is macOS; the cap counts them all
-                if mm.len() > MAX_MACOS_VMS {
+                let mut ports: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
+                for (n, spec) in mm {
+                    if let Some(p) = spec.get("vnc_port").and_then(|p| p.as_i64()) {
+                        if let Some(other) = ports.insert(p, n.py_str()) {
+                            e.push(format!("machine {}: vnc_port {p} is already used by machine {other}", n.py_str()));
+                        }
+                    }
+                }
+                // Apple's cap is on macOS guests only; Linux guests are not counted
+                let macos = mm.values().filter(|s| !s.as_map().is_some_and(is_linux)).count();
+                if macos > MAX_MACOS_VMS {
                     e.push(format!(
-                        "machines: {} macOS machines declared, at most {MAX_MACOS_VMS} are allowed per Mac (Apple license)",
-                        mm.len()
+                        "machines: {macos} macOS machines declared, at most {MAX_MACOS_VMS} are allowed per Mac (Apple license)"
                     ));
                 }
             }
@@ -478,7 +548,7 @@ pub fn vm_errors(doc: &Node, agents: &Map_) -> Vec<String> {
                 }
             }
         }
-        if mach.is_none() && effective_mode(doc, sm).as_deref() == Some("bypassPermissions") {
+        if mach.is_none() && !in_declared_guest() && effective_mode(doc, sm).as_deref() == Some("bypassPermissions") {
             e.push(format!("agent {nm}: permission_mode bypassPermissions is only allowed on agents with a machine (the VM is the sandbox)"));
         }
         // an agent and its manager live in the same herdr: both on one machine, or both on the host
@@ -493,4 +563,10 @@ pub fn vm_errors(doc: &Node, agents: &Map_) -> Vec<String> {
         }
     }
     e
+}
+
+/// True inside a declared machine: its `guest.claude_preseed` stage writes `~/.herdr-vm/machine`. There the whole
+/// guest is the sandbox, so its own manifest may run agents with `bypassPermissions`.
+fn in_declared_guest() -> bool {
+    std::env::var_os("HOME").is_some_and(|h| std::path::Path::new(&h).join(".herdr-vm/machine").is_file())
 }

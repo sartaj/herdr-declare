@@ -232,7 +232,7 @@ fn export_with_absent(s: &SecretsSpec) -> Result<(Vec<u8>, Vec<String>)> {
         )));
     }
     let argv: Vec<String> =
-        ["tar", "--exclude=.git", "-C", &dir.to_string_lossy(), "-cf", "-", "."].map(String::from).to_vec();
+        ["tar", "--no-xattrs", "--exclude=.git", "-C", &dir.to_string_lossy(), "-cf", "-", "."].map(String::from).to_vec();
     let o = proc::run(&Spec { argv: &argv, stdin: None, env: &[], timeout: SHORT })?;
     if !o.ok() {
         return Err(Error::Cmd { what: "tar".into(), code: o.code, detail: o.err_str() });
@@ -257,7 +257,7 @@ pub(crate) fn guest_check(o: Out, what: &str) -> Result<Out> {
 
 const PRELUDE: &str = r#"set -e
 umask 077
-export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH GOPASS_NO_REMINDERS=1
+export PATH=/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH GOPASS_NO_REMINDERS=1
 H="$HOME/.herdr-vm"
 mkdir -p "$H"
 "#;
@@ -305,7 +305,9 @@ for w in "$@"; do
   gopass cat "$prefix/$name" </dev/null > "$path.tmp" || {{ echo "secret $name not readable in the guest" >&2; rm -f "$path.tmp"; exit 3; }}
   chmod 600 "$path.tmp"; mv "$path.tmp" "$path"
 done
-for rc in "$HOME/.zprofile" "$HOME/.bash_profile"; do
+# a Linux login bash reads ~/.profile only while there is no ~/.bash_profile, so none is made there
+if [ "$(uname -s)" = Linux ]; then rcs="$HOME/.profile"; else rcs="$HOME/.zprofile $HOME/.bash_profile"; fi
+for rc in $rcs; do
   grep -qF '.herdr-vm/env' "$rc" 2>/dev/null || printf '%s\n' '[ -f "$HOME/.herdr-vm/env" ] && . "$HOME/.herdr-vm/env"' >> "$rc"
 done
 "#

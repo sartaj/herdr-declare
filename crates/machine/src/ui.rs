@@ -83,6 +83,9 @@ pub struct Match {
     pub pick: Pick,
     /// Fail the step at once when this text is visible.
     pub not_text: Option<String>,
+    /// click_text only: click this many pixels right (x) and down (y) of the text, for unlabeled controls
+    /// next to a label (a switch on the right of an app name).
+    pub offset: Option<(i32, i32)>,
 }
 
 impl Match {
@@ -119,6 +122,9 @@ impl Match {
         }
         if let Some(g) = &self.not_text {
             o.push(format!("not_text {g:?}"));
+        }
+        if let Some((dx, dy)) = self.offset {
+            o.push(format!("offset {dx},{dy}"));
         }
         if o.is_empty() { String::new() } else { format!(" ({})", o.join(", ")) }
     }
@@ -454,7 +460,8 @@ pub fn run(env: &UiEnv, seq: &Sequence, say: &mut dyn FnMut(&str)) -> Result<()>
                     }
                     if let Some(hit) = m.find(&screen, text) {
                         if click {
-                            let (x, y) = (hit.x.round().clamp(0.0, 65535.0) as u16, hit.y.round().clamp(0.0, 65535.0) as u16);
+                            let (dx, dy) = m.offset.unwrap_or((0, 0));
+                            let (x, y) = ((hit.x + dx as f64).round().clamp(0.0, 65535.0) as u16, (hit.y + dy as f64).round().clamp(0.0, 65535.0) as u16);
                             s.with(|v| v.click(x, y)).map_err(|e| fail(e.to_string()))?;
                             say(&format!("clicked at ({x}, {y})"));
                             std::thread::sleep(Duration::from_millis(400));

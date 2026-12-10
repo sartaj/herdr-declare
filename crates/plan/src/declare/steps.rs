@@ -439,11 +439,11 @@ impl<'a> Declare<'a> {
     fn machine_moshi_spec(m: &VmDecl) -> Option<hmc::moshi::MoshiSpec> {
         let x = m.moshi.as_ref()?;
         let prefix = m.secrets.as_ref()?.prefix.clone();
-        Some(hmc::moshi::MoshiSpec { machine: m.name.clone(), prefix, pair_token: x.pair_token.clone(), hooks: x.hooks.clone(), host_access: x.host_access, name: x.name.clone() })
+        Some(hmc::moshi::MoshiSpec { machine: m.name.clone(), prefix, pair_token: x.pair_token.clone(), hooks: x.hooks.clone(), host_access: x.host_access, name: x.name.clone(), deliver: x.deliver.clone() })
     }
 
     fn machine_guest_spec(m: &VmDecl) -> Option<hmc::guest::GuestSpec> {
-        let g = m.guest.as_ref()?;
+        let g = m.effective_guest()?;
         Some(hmc::guest::GuestSpec {
             machine: m.name.clone(),
             prefix: m.secrets.as_ref().map(|s| s.prefix.clone()),
@@ -458,6 +458,7 @@ impl<'a> Declare<'a> {
             browser: g.browser.as_ref().map(|b| hmc::guest::BrowserSpec { app: b.app.clone(), profile: b.profile.clone(), cdp_port: b.cdp_port, logins: b.logins.clone() }),
             tcc: g.tcc.iter().map(|t| (t.client.clone(), t.services.clone(), t.target.clone())).collect(),
             dirs: m.dirs.keys().cloned().collect(),
+            linux: m.is_linux(),
         })
     }
 
@@ -471,12 +472,15 @@ impl<'a> Declare<'a> {
             homebrew: m.provision.homebrew,
             secrets: m.secrets.is_some(),
             moshi: m.moshi.is_some(),
+            linux: m.is_linux(),
+            apt: m.provision.apt.clone(),
+            claude: m.is_linux() && (m.provision.herdr || m.guest.as_ref().is_some_and(|g| g.claude_preseed)),
         }
     }
 
         /// Boot `m` detached, wait for its guest agent, then put its secrets in. Err is a one-line reason.
     fn machine_boot(&self, drv: &hmc::Tart, m: &VmDecl, running_others: usize) -> Result<(), String> {
-        if running_others >= hd_manifest::MAX_MACOS_VMS {
+        if !m.is_linux() && running_others >= hd_manifest::MAX_MACOS_VMS {
             return Err(format!("{running_others} macOS VMs are already running (the limit is {})", hd_manifest::MAX_MACOS_VMS));
         }
         let dirs: Vec<(String, PathBuf)> = m.dirs.iter().map(|(n, p)| (n.clone(), hmc::expand_home(p))).collect();
@@ -532,7 +536,9 @@ impl<'a> Declare<'a> {
                 return;
             }
         };
-        let running_now = |vms: &[hmc::VmInfo], except: &str| vms.iter().filter(|v| v.running && v.name != except).count();
+        // Apple's cap is on macOS guests: declared Linux machines are not counted
+        let linux_names: Vec<String> = want.iter().filter(|m| m.is_linux()).map(|m| m.name.clone()).collect();
+        let running_now = |vms: &[hmc::VmInfo], except: &str| vms.iter().filter(|v| v.running && v.name != except && !linux_names.contains(&v.name)).count();
         for m in &want {
             let info = vms.iter().find(|v| v.name == m.name);
             let rec = st.section("machines").get(&m.name).cloned();

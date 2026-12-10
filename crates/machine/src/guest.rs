@@ -1,7 +1,7 @@
 //! The `guest:` block of a declared VM: settings applied inside the guest after provision. Each is an idempotent
 //! stage with its own record in state.json (`guest.<stage>`), so a stage runs once per declared value and a
 //! changed value runs it again. Order matters and is fixed: hostname, ssh, screensharing, claude_preseed,
-//! herdr_at_boot, then the admin password last, so key-only ssh is in place before the password changes and we
+//! herdr_at_boot (a Linux guest also has `shares` after the hostname: the virtiofs mounts), then the admin password last, so key-only ssh is in place before the password changes and we
 //! never lock ourselves out (`tart exec` stays the control path whatever happens to ssh).
 //!
 //! The admin password is made on the Mac, kept in the Mac's gopass, and goes into the guest on stdin only:
@@ -15,8 +15,11 @@ use serde_json::{json, Value};
 use crate::secrets::{guest_check, guest_sh, put_secret};
 use crate::{expand_home, Driver, Error, Result};
 
-/// Where the guest mounts a shared dir.
+/// Where a macOS guest mounts a shared dir.
 const SHARE_ROOT: &str = "/Volumes/My Shared Files";
+/// Where a Linux guest finds a shared dir: the virtiofs automount is at /mnt/shared, and each declared dir is bound
+/// to `/mnt/<name>` (so the `work` dir is /mnt/work).
+pub const LINUX_SHARE_ROOT: &str = "/mnt";
 /// The account the image ships with, and the one that auto-logs-in.
 const ADMIN: &str = "admin";
 const DEFAULT_PUBKEY: &str = "~/.ssh/id_ed25519.pub";
@@ -39,6 +42,8 @@ pub struct GuestSpec {
     pub browser: Option<BrowserSpec>,
     /// Names of the declared shared dirs.
     pub dirs: Vec<String>,
+    /// An `os: linux` guest.
+    pub linux: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +58,7 @@ pub struct BrowserSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Hostname,
+    Shares,
     Ssh,
     Screensharing,
     ClaudePreseed,
@@ -68,6 +74,7 @@ impl Stage {
     pub fn id(self) -> &'static str {
         match self {
             Stage::Hostname => "hostname",
+            Stage::Shares => "shares",
             Stage::Ssh => "ssh",
             Stage::Screensharing => "screensharing",
             Stage::ClaudePreseed => "claude_preseed",
@@ -88,6 +95,9 @@ impl GuestSpec {
         if let Some(h) = &self.hostname {
             v.push((Stage::Hostname, json!(h), format!("hostname {h}")));
         }
+        if self.linux && !self.dirs.is_empty() {
+            v.push((Stage::Shares, json!(self.dirs), format!("shared dirs mounted at {} (virtiofs, bound to /mnt/<name>)", self.dirs.iter().map(|d| format!("/mnt/{d}")).collect::<Vec<_>>().join(", "))));
+        }
         if self.ssh_key_only {
             let k = self.ssh_pubkey.clone().unwrap_or_else(|| DEFAULT_PUBKEY.into());
             v.push((Stage::Ssh, json!(k), format!("ssh key-only (install {k}, no password logins)")));
@@ -99,7 +109,10 @@ impl GuestSpec {
             v.push((Stage::ClaudePreseed, json!(true), "claude pre-seed (onboarding done, work dirs trusted)".into()));
         }
         if self.herdr_at_boot {
-            v.push((Stage::HerdrAtBoot, json!(true), "herdr at boot (LaunchAgent, tmux session herdr)".into()));
+            let how = if self.linux { "systemd user unit with linger" } else { "LaunchAgent" };
+            // The macOS value names the LaunchAgent revision, so VMs set up before MaterializeDatalessFiles rewrite it once.
+            let val = if self.linux { json!(true) } else { json!({ "materialize_dataless": true }) };
+            v.push((Stage::HerdrAtBoot, val, format!("herdr at boot ({how}, tmux session herdr)")));
         }
         if self.auto_login {
             v.push((Stage::AutoLogin, json!(true), "auto-login (kcpassword from the gopass admin password, no rotation)".into()));
@@ -140,10 +153,11 @@ pub fn record(value: &Value, now_iso: &str) -> Value {
 pub fn run_stage(d: &dyn Driver, vm: &str, spec: &GuestSpec, stage: Stage) -> Result<Vec<String>> {
     match stage {
         Stage::Hostname => hostname(d, vm, spec),
+        Stage::Shares => run_script(d, vm, SHARES_LINUX, &spec.dirs.iter().map(String::as_str).collect::<Vec<_>>(), None, "shared dirs"),
         Stage::Ssh => ssh(d, vm, spec),
         Stage::Screensharing => run_script(d, vm, SCREENSHARING, &[], None, "screensharing"),
         Stage::ClaudePreseed => claude_preseed(d, vm, spec),
-        Stage::HerdrAtBoot => run_script(d, vm, HERDR_AT_BOOT, &[], None, "herdr at boot"),
+        Stage::HerdrAtBoot => run_script(d, vm, if spec.linux { HERDR_AT_BOOT_LINUX } else { HERDR_AT_BOOT }, &[], None, "herdr at boot"),
         Stage::AutoLogin => auto_login(d, vm, spec),
         Stage::Tcc => tcc(d, vm, spec),
         Stage::Browser => browser(d, vm, spec),
@@ -157,10 +171,13 @@ fn run_script(d: &dyn Driver, vm: &str, script: &str, args: &[&str], stdin: Opti
     Ok(o.out_str().lines().map(String::from).collect())
 }
 
-const HEAD: &str = "set -e\numask 077\nexport PATH=/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH\n";
+const HEAD: &str = "set -e\numask 077\nexport PATH=/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH\n";
 
 fn hostname(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
     let h = spec.hostname.as_deref().unwrap_or_default();
+    if spec.linux {
+        return run_script(d, vm, HOSTNAME_LINUX, &[h], None, "hostname");
+    }
     let script = format!(
         r#"{HEAD}n="$1"
 for k in LocalHostName HostName ComputerName; do
@@ -170,6 +187,37 @@ done
     );
     run_script(d, vm, &script, &[h], None, "hostname")
 }
+
+/// Guest (Linux): static hostname, the 127.0.1.1 line (so sudo does not complain), and cloud-init told to keep it.
+const HOSTNAME_LINUX: &str = r#"set -e
+n="$1"
+if [ "$(hostnamectl --static 2>/dev/null || hostname)" = "$n" ]; then echo "hostname already $n"; else sudo -n hostnamectl set-hostname "$n"; echo "hostname set to $n"; fi
+if grep -q '^127\.0\.1\.1' /etc/hosts; then sudo -n sed -i "s/^127\.0\.1\.1.*/127.0.1.1 $n/" /etc/hosts; else printf '127.0.1.1 %s\n' "$n" | sudo -n tee -a /etc/hosts >/dev/null; fi
+if [ -d /etc/cloud/cloud.cfg.d ]; then printf 'preserve_hostname: true\n' | sudo -n tee /etc/cloud/cloud.cfg.d/99-herdr-declare-hostname.cfg >/dev/null; fi
+# The first DHCP lease went out under the image's name; a renew keeps it, a reconfigure sends the new one, so the
+# router's DNS (often <host>.internal or .lan) learns this name.
+i=$(ip -o -4 route show default 2>/dev/null | awk '{print $5; exit}')
+if [ -n "$i" ] && command -v networkctl >/dev/null && ! grep -qs "^HOSTNAME=$n\$" /run/systemd/netif/leases/*; then
+  sudo -n networkctl reconfigure "$i" && echo "dhcp: lease re-requested as $n"
+fi
+"#;
+
+/// Guest (Linux): the virtiofs automount at /mnt/shared, and a bind mount of /mnt/shared/<name> on /mnt/<name> for
+/// each declared dir, all in /etc/fstab (`nofail`, bind ordered after the automount) so they survive a reboot.
+/// Args: dir names.
+const SHARES_LINUX: &str = r#"set -e
+auto=/mnt/shared
+sudo -n mkdir -p "$auto"
+grep -qE "^com\.apple\.virtio-fs\.automount[[:space:]]+$auto[[:space:]]" /etc/fstab || printf '%s\n' "com.apple.virtio-fs.automount $auto virtiofs defaults,nofail 0 0" | sudo -n tee -a /etc/fstab >/dev/null
+mountpoint -q "$auto" || sudo -n mount "$auto" || echo "warning: $auto did not mount (no shared dir was given to this boot?)" >&2
+for n in "$@"; do
+  t="/mnt/$n"
+  sudo -n mkdir -p "$t"
+  grep -qE "^$auto/$n[[:space:]]+$t[[:space:]]" /etc/fstab || printf '%s\n' "$auto/$n $t none bind,nofail,x-systemd.requires-mounts-for=$auto 0 0" | sudo -n tee -a /etc/fstab >/dev/null
+  if mountpoint -q "$t"; then echo "$t already mounted"; else sudo -n mount "$t" && echo "$t mounted"; fi
+done
+sudo -n systemctl daemon-reload 2>/dev/null || true
+"#;
 
 fn ssh(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
     let path = expand_home(spec.ssh_pubkey.as_deref().unwrap_or(DEFAULT_PUBKEY));
@@ -182,6 +230,12 @@ fn ssh(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
     // The key goes in first and is checked to be there; only then are password logins turned off, and sshd -t
     // vets the drop-in (it is removed again when the config does not parse). sshd on macOS is socket-activated,
     // so every new connection reads the new config: no reload needed, open sessions are untouched.
+    let (prep, reload) = if spec.linux {
+        // sshd -t wants /run/sshd; the unit is `ssh` on Debian and Ubuntu; new connections read the new config after the reload
+        ("sudo -n mkdir -p /run/sshd /etc/ssh/sshd_config.d", "sudo -n systemctl reload ssh 2>/dev/null || sudo -n systemctl reload sshd 2>/dev/null || true")
+    } else {
+        ("true", "true")
+    };
     let script = format!(
         r#"{HEAD}IFS= read -r key
 mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
@@ -190,6 +244,7 @@ touch "$f"; chmod 600 "$f"
 grep -qxF "$key" "$f" || printf '%s\n' "$key" >> "$f"
 grep -qxF "$key" "$f" || {{ echo "the key did not land in authorized_keys" >&2; exit 5; }}
 echo "authorized_keys: key present"
+{prep}
 conf=/etc/ssh/sshd_config.d/100-herdr-declare.conf
 want=$'PasswordAuthentication no\nKbdInteractiveAuthentication no\n'
 if [ "$(sudo -n cat "$conf" 2>/dev/null || true)" = "${{want%$'\n'}}" ]; then
@@ -199,6 +254,7 @@ else
   if ! sudo -n /usr/sbin/sshd -t 2>/dev/null; then sudo -n rm -f "$conf"; echo "sshd rejected the drop-in, removed it" >&2; exit 6; fi
   echo "sshd: password and keyboard-interactive logins off (new connections)"
 fi
+{reload}
 "#
     );
     run_script(d, vm, &script, &[], Some(format!("{key}\n").as_bytes()), "ssh")
@@ -235,6 +291,7 @@ cat > "$plist.new" <<EOF
     <string>export PATH=/opt/homebrew/bin:/usr/local/bin:\$HOME/.local/bin:\$PATH; pgrep -x herdr >/dev/null || tmux has-session -t herdr 2>/dev/null || tmux new-session -d -s herdr herdr</string>
   </array>
   <key>RunAtLoad</key><true/>
+  <key>MaterializeDatalessFiles</key><true/>
 </dict>
 </plist>
 EOF
@@ -246,6 +303,42 @@ if launchctl print "gui/$uid" >/dev/null 2>&1; then
   echo "LaunchAgent: loaded in the login session"
 else
   echo "LaunchAgent: no login session yet, it loads at the next login"
+fi
+"#;
+
+/// Guest (Linux): a systemd user unit starts herdr in a detached tmux session, and linger keeps the user manager
+/// (so the unit) running from boot without a login. `$$` is systemd's way to write a literal `$`.
+const HERDR_AT_BOOT_LINUX: &str = r#"set -e
+umask 022
+export PATH=/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH
+command -v tmux >/dev/null || { echo "tmux is not installed in the guest (add it to provision apt)" >&2; exit 4; }
+command -v herdr >/dev/null || { echo "herdr is not installed in the guest (provision herdr: true)" >&2; exit 4; }
+u="$(id -un)"; uid="$(id -u)"
+dir="$HOME/.config/systemd/user"
+mkdir -p "$dir"
+cat > "$dir/herdr.service.new" <<'EOF'
+[Unit]
+Description=herdr in a detached tmux session
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash -lc "export PATH=/home/linuxbrew/.linuxbrew/bin:$$HOME/.local/bin:$$PATH; pgrep -x herdr >/dev/null || tmux has-session -t herdr 2>/dev/null || tmux new-session -d -s herdr herdr"
+
+[Install]
+WantedBy=default.target
+EOF
+if cmp -s "$dir/herdr.service.new" "$dir/herdr.service"; then rm -f "$dir/herdr.service.new"; echo "user unit: already in place"; else mv "$dir/herdr.service.new" "$dir/herdr.service"; echo "user unit: written"; fi
+sudo -n loginctl enable-linger "$u"
+echo "linger: on for $u"
+export XDG_RUNTIME_DIR="/run/user/$uid"
+for _ in $(seq 1 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
+if systemctl --user daemon-reload 2>/dev/null && systemctl --user enable --now herdr.service 2>/dev/null; then
+  echo "user unit: enabled and started"
+else
+  mkdir -p "$dir/default.target.wants"
+  ln -sf ../herdr.service "$dir/default.target.wants/herdr.service"
+  echo "user unit: enabled (the user manager was not reachable, it starts at the next boot)"
 fi
 "#;
 
@@ -446,8 +539,9 @@ fn tcc(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
 }
 
 /// Guest: print the shared dirs and the git repos one level below them. Args: dir names.
-const LIST_DIRS: &str = r#"for n in "$@"; do
-  b="/Volumes/My Shared Files/$n"
+const LIST_DIRS: &str = r#"root="$1"; shift
+for n in "$@"; do
+  b="$root/$n"
   [ -d "$b" ] || continue
   echo "$b"
   for d in "$b"/*/; do [ -e "${d}.git" ] && echo "${d%/}"; done
@@ -477,15 +571,42 @@ pub fn merge_claude_json(existing: &str, trusted: &[String]) -> Result<String> {
     serde_json::to_string_pretty(&v).map(|s| s + "\n").map_err(|e| Error::msg(e.to_string()))
 }
 
+/// Marks the guest as a declared machine (`~/.herdr-vm/machine` holds its name): the guest's own herdr-declare reads
+/// it to allow `bypassPermissions` there (the VM is the sandbox). Claude's one-time bypass confirmation is
+/// pre-accepted in ~/.claude/settings.json for the same reason. `$1` is the machine name.
+const GUEST_MARK: &str = r#"set -e
+mkdir -p "$HOME/.herdr-vm" "$HOME/.claude"
+printf '%s\n' "$1" > "$HOME/.herdr-vm/machine"
+f="$HOME/.claude/settings.json"
+python3 - "$f" <<'PY'
+import json, os, sys
+f = sys.argv[1]
+try:
+    d = json.load(open(f))
+except (OSError, ValueError):
+    d = {} if not os.path.exists(f) else None
+if isinstance(d, dict) and d.get("skipDangerousModePermissionPrompt") is not True:
+    d["skipDangerousModePermissionPrompt"] = True
+    open(f + ".new", "w").write(json.dumps(d, indent=2) + "\n")
+    os.replace(f + ".new", f)
+PY
+"#;
+
 fn claude_preseed(d: &dyn Driver, vm: &str, spec: &GuestSpec) -> Result<Vec<String>> {
-    let names: Vec<&str> = spec.dirs.iter().map(String::as_str).collect();
-    let listed = guest_check(guest_sh(d, vm, LIST_DIRS, &names, None)?, "guest list work dirs")?;
-    let trusted: Vec<String> = listed.out_str().lines().filter(|l| l.starts_with(SHARE_ROOT)).map(String::from).collect();
+    let root = if spec.linux { LINUX_SHARE_ROOT } else { SHARE_ROOT };
+    let mut args: Vec<&str> = vec![root];
+    args.extend(spec.dirs.iter().map(String::as_str));
+    let listed = guest_check(guest_sh(d, vm, LIST_DIRS, &args, None)?, "guest list work dirs")?;
+    let trusted: Vec<String> = listed.out_str().lines().filter(|l| l.starts_with(root)).map(String::from).collect();
     let cur = guest_sh(d, vm, "cat \"$HOME/.claude.json\" 2>/dev/null; exit 0", &[], None)?;
     let merged = merge_claude_json(&cur.out_str(), &trusted)?;
     let w = "set -e\numask 077\ncat > \"$HOME/.claude.json.new\"\nmv \"$HOME/.claude.json.new\" \"$HOME/.claude.json\"\n";
     guest_check(guest_sh(d, vm, w, &[], Some(merged.as_bytes()))?, "guest write ~/.claude.json")?;
-    Ok(vec![format!("~/.claude.json: onboarding done, {} dirs trusted", trusted.len())])
+    guest_check(guest_sh(d, vm, GUEST_MARK, &[vm], None)?, "guest mark")?;
+    Ok(vec![
+        format!("~/.claude.json: onboarding done, {} dirs trusted", trusted.len()),
+        "~/.herdr-vm/machine written; bypassPermissions needs no confirm dialog here".into(),
+    ])
 }
 
 /// The standard macOS /etc/kcpassword obfuscation of an auto-login password: the bytes, a terminating zero,

@@ -71,6 +71,58 @@ pub struct QueueDecl {
     pub tab: Option<(String, String)>,
     /// Show a herdr notification for a new high-priority item.
     pub notify: bool,
+    /// The agent that relays items to the owner (Claude's question UI). `push` wakes it with a one-line prompt.
+    pub agent: Option<String>,
+    /// Command and arguments run (detached) once per pushed item, the item's JSON on stdin.
+    pub on_push: Vec<String>,
+}
+
+/// The `status:` block (one status view per repo). Paths are resolved against the repo root.
+#[derive(Clone, Debug, Serialize)]
+pub struct StatusDecl {
+    pub milestones: Option<PathBuf>,
+    pub daily_dir: Option<PathBuf>,
+    /// Where `status --write` and `status tick` put `index.html` and `status.md`.
+    pub out: Option<PathBuf>,
+    pub url: Option<String>,
+    /// Command and arguments run once per blocked transition, the message on stdin.
+    pub notify: Vec<String>,
+    /// agent name -> state file whose `## Blocked` section explains a block.
+    pub state_files: Vec<(String, PathBuf)>,
+}
+
+/// The inbox log override: `HERDR_DECLARE_INBOX`, else the old name `HERDR_DECLARE_MAIL`.
+pub fn inbox_env() -> Option<String> {
+    ["HERDR_DECLARE_INBOX", "HERDR_DECLARE_MAIL"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+}
+
+/// Backward compatibility: an `inbox.jsonl` that does not exist yet, next to a `mail.jsonl` that does, means the
+/// log was written before the rename, so keep using it.
+pub fn legacy_mail_log(path: PathBuf) -> PathBuf {
+    if path.file_name().is_some_and(|f| f == "inbox.jsonl") && !path.exists() {
+        let old = path.with_file_name("mail.jsonl");
+        if old.is_file() {
+            return old;
+        }
+    }
+    path
+}
+
+/// The `intercom:` block (agent-to-agent messages). A missing block means disabled with the default path.
+#[derive(Clone, Debug, Serialize)]
+pub struct IntercomDecl {
+    pub enabled: bool,
+    /// The JSONL log: `HERDR_DECLARE_INBOX` (else the old `HERDR_DECLARE_MAIL`), else the declared path, else
+    /// `.herdr-declared/inbox.jsonl` under the repo. An `inbox.jsonl` that does not exist falls back to a sibling `mail.jsonl` that does.
+    pub path: PathBuf,
+    /// Agents a human types into (the chief of staff). Inbox messages never type into them; their hooks deliver it.
+    pub front: Vec<String>,
+    /// The agent that takes messages other agents address to a front agent, and sends the front agent only digests.
+    pub liaison: Option<String>,
+    /// Senders whose messages to a front agent skips the liaison (the owner's channels: `queue`, `imessage`).
+    pub direct: Vec<String>,
+    /// herdr notification when a message for a front agent finds no hook waiter.
+    pub notify: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -110,6 +162,8 @@ pub struct VmProvision {
     pub casks: Vec<String>,
     /// Install Homebrew first (a bare install has none), before the brew, cask and npm steps.
     pub homebrew: bool,
+    /// Debian packages (`os: linux` only), installed with `apt-get install`.
+    pub apt: Vec<String>,
 }
 
 /// One `guest.tcc` entry: privacy grants for a client (bundle id or absolute path).
@@ -174,6 +228,8 @@ pub struct VmMoshi {
     pub host_access: bool,
     /// Display name in Moshi; the machine name by default.
     pub name: String,
+    /// Host command that gets the one-time host link on stdin (for example a script that texts it to the owner).
+    pub deliver: Vec<String>,
 }
 
 /// A declared VM. Not `Machine`: that is the host the manifest loads on.
@@ -181,6 +237,8 @@ pub struct VmMoshi {
 pub struct VmDecl {
     pub name: String,
     pub driver: String,
+    /// `macos` (default) or `linux`.
+    pub os: String,
     pub image: String,
     pub cpu: Option<u32>,
     pub memory_mb: Option<u64>,
@@ -189,6 +247,8 @@ pub struct VmDecl {
     pub display: String,
     /// `nat` (default), `softnet` or `bridged:<interface>`.
     pub network: String,
+    /// Fixed host port that forwards to the VM's hypervisor VNC display (`machine vnc-proxy`); needs `display: vnc-hypervisor`.
+    pub vnc_port: Option<u16>,
     /// share name -> host path (`~` expanded by the consumer).
     pub dirs: IndexMap<String, String>,
     pub provision: VmProvision,
@@ -200,6 +260,21 @@ pub struct VmDecl {
     /// Account to run guest commands as over ssh (key from the Mac) while `tart exec` has no guest agent.
     pub ssh_user: Option<String>,
     pub android_host_emulator: bool,
+}
+
+impl VmDecl {
+    pub fn is_linux(&self) -> bool {
+        self.os == "linux"
+    }
+
+    /// The `guest:` block, or on a Linux machine with shared dirs an empty one: the dirs still need mounting.
+    pub fn effective_guest(&self) -> Option<VmGuest> {
+        match &self.guest {
+            Some(g) => Some(g.clone()),
+            None if self.is_linux() && !self.dirs.is_empty() => Some(VmGuest::default()),
+            None => None,
+        }
+    }
 }
 
 /// `24G` / `8192M` in MB.
@@ -384,12 +459,14 @@ impl Manifest {
                 let p = s.get("provision");
                 VmDecl {
                     driver: opt_str(s.get("driver")).unwrap_or_else(|| "tart".into()),
+                    os: opt_str(s.get("os")).unwrap_or_else(|| "macos".into()),
                     image: opt_str(s.get("image")).unwrap_or_default(),
                     cpu: s.get("cpu").and_then(|c| c.as_i64()).map(|c| c as u32),
                     memory_mb: opt_str(s.get("memory")).and_then(|m| size_mb(&m)),
                     disk_gb: opt_str(s.get("disk")).and_then(|m| size_mb(&m)).map(|mb| mb.div_ceil(1024)),
                     display: opt_str(s.get("display")).unwrap_or_else(|| "none".into()),
                     network: opt_str(s.get("network")).unwrap_or_else(|| "nat".into()),
+                    vnc_port: s.get("vnc_port").and_then(|p| p.as_i64()).map(|p| p as u16),
                     dirs: str_map(s.get("dirs")),
                     provision: VmProvision {
                         brew: strs(p.and_then(|p| p.get("brew"))),
@@ -398,6 +475,7 @@ impl Manifest {
                         herdr: p.and_then(|p| p.get("herdr")).and_then(|b| b.as_bool()).unwrap_or(false),
                         casks: strs(p.and_then(|p| p.get("casks"))),
                         homebrew: p.and_then(|p| p.get("homebrew")).and_then(|b| b.as_bool()).unwrap_or(false),
+                        apt: strs(p.and_then(|p| p.get("apt"))),
                     },
                     secrets: s.get("secrets").filter(|x| x.is_map()).map(|x| VmSecrets {
                         provider: opt_str(x.get("provider")).unwrap_or_else(|| "gopass".into()),
@@ -413,6 +491,7 @@ impl Manifest {
                             hooks: if hooks.is_empty() { vec!["claude".into()] } else { hooks },
                             host_access: x.get("host_access").and_then(|b| b.as_bool()).unwrap_or(false),
                             name: opt_str(x.get("name")).unwrap_or_else(|| name.clone()),
+                            deliver: strs(x.get("deliver")),
                         }
                     }),
                     guest: s.get("guest").filter(|x| x.is_map()).map(|x| VmGuest {
@@ -472,6 +551,66 @@ impl Manifest {
             path,
             tab,
             notify: q.and_then(|q| q.get("notify")).and_then(|b| b.as_bool()).unwrap_or(false),
+            agent: q.and_then(|q| opt_str(q.get("agent"))).filter(|a| !a.is_empty()),
+            on_push: strs(q.and_then(|q| q.get("on_push"))),
+        }
+    }
+
+    /// The `status:` block, or None when the manifest has none.
+    pub fn status(&self) -> Option<StatusDecl> {
+        let m = self.doc.get("status").filter(|q| q.is_map())?;
+        let path = |k: &str| {
+            opt_str(m.get(k)).map(|p| {
+                let p = PathBuf::from(crate::expand_user(&p));
+                if p.is_absolute() { p } else { self.root.join(p) }
+            })
+        };
+        let state_files = m
+            .get("state_files")
+            .and_then(|s| s.as_map())
+            .map(|sm| {
+                sm.iter()
+                    .filter_map(|(k, v)| {
+                        let p = PathBuf::from(crate::expand_user(v.as_str()?));
+                        Some((k.as_str()?.to_string(), if p.is_absolute() { p } else { self.root.join(p) }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(StatusDecl {
+            milestones: path("milestones"),
+            daily_dir: path("daily_dir"),
+            out: path("out"),
+            url: opt_str(m.get("url")),
+            notify: strs(m.get("notify")),
+            state_files,
+        })
+    }
+
+    pub fn intercom(&self) -> IntercomDecl {
+        let m = self.doc.get("intercom").filter(|q| q.is_map());
+        let env_path = inbox_env();
+        let path = match env_path.or_else(|| opt_str(m.and_then(|q| q.get("path")))) {
+            Some(p) => {
+                let p = PathBuf::from(crate::expand_user(&p));
+                if p.is_absolute() { p } else { self.root.join(p) }
+            }
+            None => self.root.join(DECLARED_DIR).join("inbox.jsonl"),
+        };
+        let path = legacy_mail_log(path);
+        let list = |k: &str| -> Vec<String> {
+            m.and_then(|q| q.get(k))
+                .and_then(|v| v.as_seq())
+                .map(|items| items.iter().filter_map(|i| i.as_str().map(String::from)).filter(|i| !i.is_empty()).collect())
+                .unwrap_or_default()
+        };
+        IntercomDecl {
+            enabled: m.is_some_and(|q| q.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true)),
+            path,
+            front: list("front"),
+            liaison: m.and_then(|q| opt_str(q.get("liaison"))).filter(|a| !a.is_empty()),
+            direct: list("direct"),
+            notify: m.and_then(|q| q.get("notify")).and_then(|b| b.as_bool()).unwrap_or(false),
         }
     }
 

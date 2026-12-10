@@ -2,11 +2,13 @@
 //! (`queue tui`) and the answer is relayed back to the asking agent. The store is an append-only JSONL event log
 //! (`push`, `answer`, `relay` events), so history is never rewritten.
 mod app;
+pub mod inbox;
 mod relay;
 mod stub;
 
 pub use app::{popup, tui, App, Effect};
-pub use relay::{relay_pending, resolve_agent};
+pub use inbox::{Delivery, InboxEntry, InboxStore, Intercom, Message};
+pub use relay::{relay_pending, relay_pending_via, resolve_agent};
 pub use stub::{log_dir, Entry, Stamp, StubQueue};
 
 /// Kinds `push` accepts. Older logs may also hold `draft`; those lines still load.

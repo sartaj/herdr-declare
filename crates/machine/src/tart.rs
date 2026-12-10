@@ -17,6 +17,8 @@ pub struct Tart {
     state_dir: PathBuf,
     /// Account for the ssh fallback of `exec` (see `with_ssh_user`).
     ssh_user: Option<String>,
+    /// The guests are Linux: bash for the interactive shell, and no screencapture.
+    linux: bool,
     /// Per VM: does `tart exec` answer (the guest agent is installed)? Probed once per process.
     agent: std::sync::Mutex<std::collections::HashMap<String, bool>>,
 }
@@ -25,7 +27,7 @@ impl Tart {
     /// `state_dir` is the declared dir (`.herdr-declared`); `HERDR_DECLARE_TART` overrides the binary.
     pub fn new(state_dir: &Path) -> Self {
         let bin = std::env::var("HERDR_DECLARE_TART").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "tart".into());
-        Tart { bin, state_dir: state_dir.to_path_buf(), ssh_user: None, agent: Default::default() }
+        Tart { bin, state_dir: state_dir.to_path_buf(), ssh_user: None, linux: false, agent: Default::default() }
     }
 
     /// While `tart exec` has no guest agent to talk to (a fresh install), run guest commands over ssh as `user`
@@ -34,6 +36,12 @@ impl Tart {
     /// bridged guests whose address `tart ip` cannot find; without one, to the address `tart ip` gives.
     pub fn with_ssh_user(mut self, user: Option<String>) -> Self {
         self.ssh_user = user;
+        self
+    }
+
+    /// The VM is an `os: linux` guest.
+    pub fn with_linux(mut self, linux: bool) -> Self {
+        self.linux = linux;
         self
     }
 
@@ -234,6 +242,9 @@ impl Driver for Tart {
     }
 
     fn stop(&self, vm: &str) -> Result<()> {
+        // Flush the guest's page cache first (best effort): `tart stop` force-kills after the timeout, and an Ubuntu
+        // guest that ignores the ACPI request lost recently written files (zero-filled ~/.profile) without it.
+        let _ = self.exec(vm, &["sync".to_string()], None, Duration::from_secs(30));
         self.tart_ok(&["stop", vm, "--timeout", "30"], Duration::from_secs(90)).map(|_| ())
     }
 
@@ -305,6 +316,11 @@ impl Driver for Tart {
             && let Ok(png) = self.vnc(vm).and_then(|mut v| v.screenshot_png())
         {
             return Ok(png);
+        }
+        if self.linux {
+            return Err(Error::msg(format!(
+                "{vm} is a Linux guest with no display to capture (display: none); a Linux guest has no hypervisor screenshot yet"
+            )));
         }
         let shot: Vec<String> = ["screencapture", "-x", GUEST_SHOT].map(String::from).to_vec();
         let o = self.exec(vm, &shot, None, Duration::from_secs(60))?;
@@ -404,7 +420,8 @@ impl Tart {
 
     /// An interactive login shell in the guest, on our terminal. The guest shell's exit code.
     pub fn shell(&self, vm: &str) -> Result<i32> {
-        let argv = vec![self.bin.clone(), "exec".into(), "-i".into(), "-t".into(), vm.into(), "/bin/zsh".into(), "-l".into()];
+        let sh = if self.linux { "/bin/bash" } else { "/bin/zsh" };
+        let argv = vec![self.bin.clone(), "exec".into(), "-i".into(), "-t".into(), vm.into(), sh.into(), "-l".into()];
         proc::run_inherit(&argv)
     }
 }
