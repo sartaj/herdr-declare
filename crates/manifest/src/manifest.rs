@@ -23,8 +23,8 @@ const MANIFEST_TOP: [&str; 22] = [
 ];
 const MANIFEST_DEFAULTS_AGENT: [&str; 3] = ["base", "lead", "state_file"];
 const MANIFEST_LOOP_KEYS: [&str; 4] = ["agent", "every", "skill", "enabled"];
-const MANIFEST_RULE_KEYS: [&str; 19] = [
-    "herdr", "state", "output", "action", "note", "recheck_output", "recheck_wait", "alert_key",
+const MANIFEST_RULE_KEYS: [&str; 20] = [
+    "herdr", "state", "output", "budget_tier", "action", "note", "recheck_output", "recheck_wait", "alert_key",
     "alert_text", "fail_alert_text", "nudge_after", "decided_regex", "decided_lines", "route_text",
     "nudge_text", "min_gap", "unless_state_changed", "prompt_suffix", "cooldown",
 ];

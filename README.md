@@ -54,9 +54,30 @@ These optional keys under `runtime.globals` default to off or generic. Relative 
 | `ledger_script` | unset | A ledger CLI (run with `python3`, or `HERDR_DECLARE_PYTHON`) that takes `add`, `close` and `relay` subcommands. Unset means escalations send only the text, and a removed agent's worktree relay is skipped with a log line. |
 | `employees_script` | unset | A script called as `<script> start <agent>` to restart a session (also `ORCH_EMPLOYEES_SH`). Unset means the supervisor never restarts a session itself. |
 | `label_prefix` | `com.herdr-declare` | Prefix of launchd labels for `jobs` that set no `label`. |
+| `budget_state_file` | `~/.herdr-vm/budget-state.json` | JSON file read by the `budget_tier` rule condition: `{"<agent>": {"tier": "<tier>"}, "_meta": ...}`. Keys starting with `_` are not agents. |
 | `merged_into` | `[]` | Extra branches besides `main` that count as merged when deciding whether a worktree has unmerged work. |
 
 Other defaults: agent worktrees start from `main` unless `defaults.agent.base` says otherwise; logs and markers live next to `runtime.globals.supervise_log`; `relay.employees_dir` defaults to `~/.config/herdr-declare/employees`. The keys `keepalive.coceo_names` and `keepalive.coceo_regex` name the lead agent that proposals and scheduled prompts go to. `schedules.<id>.target` is `co-ceo` or `lead` (both mean that lead, else the agent with no `reports_to`) or the name of any declared agent; a schedule aimed at an agent that is not running is skipped with a log line.
+
+### Rule conditions
+
+Each rule under `keepalive.rules` may combine these conditions; a rule matches when all that are present hold, and rules are tried top to bottom.
+
+- `herdr`: list of herdr statuses (`running` matches anything but `not running`).
+- `state`: regex on the agent's state-file status line.
+- `output`: regex on the tail of the agent's screen.
+- `budget_tier`: list of tier strings. Holds when `runtime.globals.budget_state_file` is a JSON object whose entry for the agent is an object with a string `tier` in the list. A missing or invalid file, a missing agent or a malformed entry makes the condition false. It lets an external budget allocator pause an agent without the supervisor restarting it:
+
+```yaml
+keepalive:
+  rules:
+    budget-paused:
+      budget_tier: [paused]
+      action: leave
+      note: paused by the budget allocator, left alone
+```
+
+Put such a rule above the `not running` and `rearm` rules.
 
 ### Starting agents: `start`
 

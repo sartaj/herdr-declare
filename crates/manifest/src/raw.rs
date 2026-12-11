@@ -26,8 +26,8 @@ pub const BUILTIN_NAME: &str = "supervisor";
 pub const STRATEGIES: [&str; 1] = ["recommended"];
 const STATE_FILE_PLACEHOLDERS: [&str; 2] = ["employees_dir", "name"];
 
-const RULE_KEYS: [&str; 20] = [
-    "id", "herdr", "state", "output", "action", "note", "recheck_output", "recheck_wait", "alert_key",
+const RULE_KEYS: [&str; 21] = [
+    "id", "herdr", "state", "output", "budget_tier", "action", "note", "recheck_output", "recheck_wait", "alert_key",
     "alert_text", "fail_alert_text", "nudge_after", "decided_regex", "decided_lines", "route_text",
     "nudge_text", "min_gap", "unless_state_changed", "prompt_suffix", "cooldown",
 ];
@@ -38,12 +38,13 @@ pub const AGENT_KEYS: [&str; 16] = [
 // AGENT_KEYS in Python also holds "every"; kept separately so the array length stays obvious.
 const AGENT_KEYS_EXTRA: [&str; 1] = ["every"];
 /// Optional `runtime.globals` keys. All default to off or generic; see the README, "Configuration".
-const GLOBALS_OPTIONAL: [(&str, T); 5] = [
+const GLOBALS_OPTIONAL: [(&str, T); 6] = [
     ("ledger_script", T::Str),
     ("owner", T::Str),
     ("label_prefix", T::Str),
     ("employees_script", T::Str),
     ("merged_into", T::List),
+    ("budget_state_file", T::Str),
 ];
 const BUILTIN_KEYS: [&str; 6] = ["builtin", "model", "skill", "strategy", "every", "enabled"];
 const LOOP_KEYS: [&str; 5] = ["id", "agent", "every", "skill", "enabled"];
@@ -344,6 +345,11 @@ fn validate_supervisor(raw: &Obj) -> Vec<String> {
                     e.push(format!("rule {rid}: herdr must be a non-empty list of strings"));
                 }
             }
+            if let Some(b) = r.get("budget_tier") {
+                if !matches!(b, Value::Array(a) if !a.is_empty() && all_str(a)) {
+                    e.push(format!("rule {rid}: budget_tier must be a non-empty list of strings"));
+                }
+            }
             for k in ["state", "output", "decided_regex"] {
                 if let Some(v) = r.get(k) {
                     if !matches!(v, Value::String(s) if regex_ok(s)) {
@@ -382,7 +388,7 @@ fn validate_supervisor(raw: &Obj) -> Vec<String> {
             }
         }
         if let Some(Value::Object(last)) = rules.last() {
-            if ["herdr", "state", "output"].iter().any(|k| last.contains_key(*k)) {
+            if ["herdr", "state", "output", "budget_tier"].iter().any(|k| last.contains_key(*k)) {
                 e.push("the last rule must have no conditions (catch-all)".into());
             }
         }
@@ -979,4 +985,34 @@ fn sorted(items: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = items.iter().map(|s| s.to_string()).collect();
     v.sort();
     v
+}
+
+#[cfg(test)]
+mod budget_tier_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rules_errs(rule: Value) -> Vec<String> {
+        let raw = json!({"rule": [rule, {"id": "rest", "action": "leave"}]});
+        validate_supervisor(raw.as_object().unwrap())
+    }
+
+    #[test]
+    fn validate_accepts_budget_tier() {
+        let e = rules_errs(json!({"id": "budget-paused", "budget_tier": ["paused"], "action": "leave"}));
+        assert!(e.is_empty(), "{e:?}");
+    }
+
+    #[test]
+    fn validate_rejects_bad_budget_tier() {
+        let e = rules_errs(json!({"id": "b", "budget_tier": "paused", "action": "leave"}));
+        assert!(e.iter().any(|x| x.contains("budget_tier must be")), "{e:?}");
+    }
+
+    #[test]
+    fn budget_tier_rule_cannot_be_the_catch_all() {
+        let raw = json!({"rule": [{"id": "b", "budget_tier": ["paused"], "action": "leave"}]});
+        let e = validate_supervisor(raw.as_object().unwrap());
+        assert!(e.iter().any(|x| x.contains("catch-all")), "{e:?}");
+    }
 }

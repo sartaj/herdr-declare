@@ -441,6 +441,8 @@ struct Rule {
     herdr: Option<Vec<String>>,
     state: Option<String>,
     output: Option<String>,
+    /// Matches when the agent's tier in the budget state file is one of these.
+    budget_tier: Option<Vec<String>>,
     /// `leave`, `restart`, `rearm`, `route_proposal` or `alert`.
     action: Option<String>,
     note: Option<String>,
