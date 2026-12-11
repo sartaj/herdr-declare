@@ -462,7 +462,25 @@ impl<'a> Supervisor<'a> {
                 return false;
             }
         }
+        if let Some(tiers) = rule.get("budget_tier") {
+            let tier = self.budget_tier_of(&ctx.name);
+            let hit = tier.is_some_and(|t| tiers.as_array().into_iter().flatten().filter_map(Value::as_str).any(|x| x == t));
+            if !hit {
+                return false;
+            }
+        }
         true
+    }
+
+    /// The `tier` string recorded for `name` in the budget state file (`globals.budget_state_file`).
+    /// None when the file is missing or invalid, the name is absent, or its entry is not an object with a string tier.
+    fn budget_tier_of(&self, name: &str) -> Option<String> {
+        if name.starts_with('_') {
+            return None;
+        }
+        let path = expand_user(gs(&self.cfg["globals"], "budget_state_file").unwrap_or("~/.herdr-vm/budget-state.json"));
+        let v: Value = serde_json::from_str(&read_text(&path)?).ok()?;
+        v.get(name)?.as_object()?.get("tier")?.as_str().map(String::from)
     }
 
     /// True when `name` has a plan marker (plan.py) and its pane shows the plan dialog.
@@ -1152,6 +1170,7 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     const WT: &str = "/wt/emp-product";
@@ -1277,5 +1296,63 @@ mod tests {
         let (out, ren) = run_product("dry", vec![agent("p1", None, WT)], true);
         assert!(ren.is_empty());
         assert!(out.contains("would adopt unnamed agent in p1"), "{out}");
+    }
+
+    fn budget_rule_hits(file: Option<&Path>, name: &str) -> bool {
+        let g = match file {
+            Some(f) => json!({"budget_state_file": f.to_string_lossy()}),
+            None => json!({}),
+        };
+        let cfg = json!({"_repo_root": "/repo", "globals": g, "supervisor": {}, "rule": []});
+        let sup = Supervisor::new(&cfg, Client::with_socket(PathBuf::from("/nonexistent.sock")), true);
+        let mut ctx = Ctx {
+            name: name.into(),
+            st: "idle".into(),
+            line: String::new(),
+            file: String::new(),
+            smt: 0,
+            short: name.into(),
+            tail: None,
+        };
+        sup.match_rule(&json!({"budget_tier": ["paused"], "action": "leave"}), &mut ctx)
+    }
+
+    fn budget_file(tag: &str, body: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("hd-budget-{tag}-{}.json", std::process::id()));
+        std::fs::write(&p, body).unwrap();
+        p
+    }
+
+    #[test]
+    fn budget_tier_matches_listed_tier() {
+        let f = budget_file("hit", r#"{"alpha": {"tier": "paused", "x": 1}, "_mode": "ok"}"#);
+        assert!(budget_rule_hits(Some(&f), "alpha"));
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn budget_tier_other_tier_does_not_match() {
+        let f = budget_file("other", r#"{"alpha": {"tier": "ok"}}"#);
+        assert!(!budget_rule_hits(Some(&f), "alpha"));
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn budget_tier_missing_file_or_invalid_json_does_not_match() {
+        let missing = std::env::temp_dir().join(format!("hd-budget-missing-{}.json", std::process::id()));
+        assert!(!budget_rule_hits(Some(&missing), "alpha"));
+        let f = budget_file("bad", "{not json");
+        assert!(!budget_rule_hits(Some(&f), "alpha"));
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn budget_tier_absent_name_or_non_object_entry_does_not_match() {
+        let f = budget_file("absent", r#"{"beta": {"tier": "paused"}, "alpha": "paused", "gamma": {"tier": 3}, "_mode": {"tier": "paused"}}"#);
+        assert!(!budget_rule_hits(Some(&f), "alpha"));
+        assert!(!budget_rule_hits(Some(&f), "gamma"));
+        assert!(!budget_rule_hits(Some(&f), "delta"));
+        assert!(!budget_rule_hits(Some(&f), "_mode"));
+        let _ = std::fs::remove_file(f);
     }
 }
